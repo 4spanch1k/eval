@@ -1,0 +1,51 @@
+"""Framework-free domain types for Eval."""
+
+from eval_core.domain.enums import (
+    AgentKind,
+    ConversationStatus,
+    EvaluationStatus,
+    IssueCategory,
+    MessageSpeaker,
+    RegressionOutcome,
+    Severity,
+    TestRunStatus,
+)
+from eval_core.domain.models import (
+    Agent,
+    Conversation,
+    Evaluation,
+    Issue,
+    Message,
+    RegressionRecord,
+    Scenario,
+    ScenarioExpectation,
+    ScenarioPersona,
+    ScoreCard,
+    TestCaseResult,
+    TestRun,
+    TestSuite,
+)
+
+__all__ = [
+    "Agent",
+    "AgentKind",
+    "Conversation",
+    "ConversationStatus",
+    "Evaluation",
+    "EvaluationStatus",
+    "Issue",
+    "IssueCategory",
+    "Message",
+    "MessageSpeaker",
+    "RegressionOutcome",
+    "RegressionRecord",
+    "Scenario",
+    "ScenarioExpectation",
+    "ScenarioPersona",
+    "ScoreCard",
+    "Severity",
+    "TestCaseResult",
+    "TestRun",
+    "TestRunStatus",
+    "TestSuite",
+]

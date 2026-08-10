@@ -1,0 +1,56 @@
+from enum import StrEnum
+
+
+class AgentKind(StrEnum):
+    DUMMY = "dummy"
+    EXTERNAL = "external"
+    VOICE = "voice"
+
+
+class ConversationStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class EvaluationStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+
+
+class IssueCategory(StrEnum):
+    HALLUCINATION = "hallucination"
+    LANGUAGE_MISMATCH = "language_mismatch"
+    POLICY_VIOLATION = "policy_violation"
+    MISSING_ESCALATION = "missing_escalation"
+    PRIVACY_VIOLATION = "privacy_violation"
+    TOOL_CALL_FAILURE = "tool_call_failure"
+    UNKNOWN = "unknown"
+
+
+class MessageSpeaker(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+    SYSTEM = "system"
+
+
+class RegressionOutcome(StrEnum):
+    REGRESSION = "regression"
+    FIXED = "fixed"
+    STABLE_PASS = "stable_pass"
+    PERSISTENT_FAILURE = "persistent_failure"
+
+
+class Severity(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class TestRunStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
