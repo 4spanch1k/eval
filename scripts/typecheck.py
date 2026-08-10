@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from eval_core.domain import models
 from eval_core.interfaces.agent import AgentAdapter
 from eval_core.interfaces.evaluator import Evaluator
-from eval_core.interfaces.llm import LLMClient
+from eval_core.interfaces.llm import LLMProvider
 from eval_core.interfaces.tester import SyntheticTester
 
 
@@ -38,7 +38,7 @@ DOMAIN_MODELS = (
     models.TesterContext,
     models.TesterResponse,
 )
-PORTS = (AgentAdapter, SyntheticTester, Evaluator, LLMClient)
+PORTS = (AgentAdapter, SyntheticTester, Evaluator, LLMProvider)
 
 
 def check_method_annotations(protocol: type[object]) -> list[str]:

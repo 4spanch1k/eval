@@ -8,7 +8,7 @@ from eval_core import __version__
 from eval_core.demo import DeterministicDummyAgentAdapter, DeterministicSyntheticTester, demo_agent, demo_scenario
 from eval_core.domain import ConversationResult, Scenario
 from eval_core.llm_tester import LLMSyntheticTester
-from eval_core.providers import LLMConfigurationError, OpenAIResponsesClient
+from eval_core.providers import DeepSeekProvider, LLMConfigurationError
 from eval_core.runner import ConversationRunner
 
 
@@ -20,7 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     subparsers.add_parser("info", help="show the current milestone and version")
     subparsers.add_parser("run-demo", help="run the deterministic in-memory demo conversation")
-    subparsers.add_parser("run-llm-demo", help="run the demo with an OpenAI-backed synthetic customer")
+    subparsers.add_parser("run-llm-demo", help="run the demo with a DeepSeek-backed synthetic customer")
     subparsers.add_parser("run", help="reserved for a future configurable conversation runner")
     subparsers.add_parser("regression", help="reserved for future run comparison")
     return parser
@@ -44,13 +44,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "run-llm-demo":
         try:
-            client = OpenAIResponsesClient.from_environment()
+            provider = DeepSeekProvider.from_environment()
         except LLMConfigurationError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 2
         scenario = demo_scenario()
         result = ConversationRunner(
-            tester=LLMSyntheticTester(client=client),
+            tester=LLMSyntheticTester(provider=provider),
             agent_adapter=DeterministicDummyAgentAdapter(),
         ).run(scenario=scenario, agent=demo_agent())
         exit_code = _print_result(result, scenario)

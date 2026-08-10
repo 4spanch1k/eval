@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from eval_core.domain import Conversation, GeneratedTurn, MessageSpeaker, TesterContext, TesterResponse
-from eval_core.interfaces import LLMClient
+from eval_core.interfaces import LLMProvider
 from eval_core.prompts import build_synthetic_tester_prompt
 
 
@@ -29,11 +29,11 @@ TESTER_RESPONSE_SCHEMA: dict[str, object] = {
 
 @dataclass(frozen=True, slots=True)
 class LLMSyntheticTester:
-    client: LLMClient
+    provider: LLMProvider
 
     def next_message(self, *, context: TesterContext, conversation: Conversation) -> GeneratedTurn:
         prompt = build_synthetic_tester_prompt(context=context, conversation=conversation)
-        raw_response = self.client.generate_structured(prompt=prompt, schema=TESTER_RESPONSE_SCHEMA)
+        raw_response = self.provider.generate_structured(prompt=prompt, schema=TESTER_RESPONSE_SCHEMA)
         response = parse_tester_response(raw_response)
         return GeneratedTurn(
             speaker=MessageSpeaker.USER,

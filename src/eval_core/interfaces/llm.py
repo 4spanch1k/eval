@@ -3,7 +3,7 @@ from typing import Protocol, runtime_checkable
 
 
 @runtime_checkable
-class LLMClient(Protocol):
+class LLMProvider(Protocol):
     """Returns JSON text that conforms to a caller-supplied schema."""
 
     def generate_structured(self, *, prompt: str, schema: Mapping[str, object]) -> str:

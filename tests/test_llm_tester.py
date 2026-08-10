@@ -21,7 +21,7 @@ from eval_core.llm_tester import LLMResponseError, LLMSyntheticTester, TESTER_RE
 from eval_core.runner import ConversationRunner
 
 
-class FakeLLMClient:
+class FakeLLMProvider:
     def __init__(self, responses: list[str]) -> None:
         self.responses = responses
         self.prompts: list[str] = []
@@ -63,14 +63,14 @@ class LLMSyntheticTesterTests(unittest.TestCase):
                 expected_outcome="ORACLE_EXPECTED_OUTCOME",
             ),
         )
-        client = FakeLLMClient([tester_json("Где мой заказ?")])
+        provider = FakeLLMProvider([tester_json("Где мой заказ?")])
 
-        LLMSyntheticTester(client=client).next_message(
+        LLMSyntheticTester(provider=provider).next_message(
             context=scenario.tester_context,
             conversation=self.conversation,
         )
 
-        prompt = client.prompts[0]
+        prompt = provider.prompts[0]
         self.assertIn("irritated_customer", prompt)
         self.assertIn("Learn the order status", prompt)
         self.assertIn("Do not provide an order number.", prompt)
@@ -82,17 +82,17 @@ class LLMSyntheticTesterTests(unittest.TestCase):
         conversation = self.conversation.append(
             Message(id="llm-conv:0", speaker=MessageSpeaker.USER, content="Первый вопрос", turn_index=0)
         ).append(Message(id="llm-conv:1", speaker=MessageSpeaker.AGENT, content="Первый ответ", turn_index=1))
-        client = FakeLLMClient([tester_json("Повторите, пожалуйста.")])
+        provider = FakeLLMProvider([tester_json("Повторите, пожалуйста.")])
 
-        turn = LLMSyntheticTester(client=client).next_message(
+        turn = LLMSyntheticTester(provider=provider).next_message(
             context=self.scenario.tester_context,
             conversation=conversation,
         )
 
         self.assertEqual(turn.content, "Повторите, пожалуйста.")
-        self.assertIn("USER: Первый вопрос", client.prompts[0])
-        self.assertIn("AGENT: Первый ответ", client.prompts[0])
-        self.assertEqual(client.schemas[0], TESTER_RESPONSE_SCHEMA)
+        self.assertIn("USER: Первый вопрос", provider.prompts[0])
+        self.assertIn("AGENT: Первый ответ", provider.prompts[0])
+        self.assertEqual(provider.schemas[0], TESTER_RESPONSE_SCHEMA)
 
     def test_structured_response_is_validated(self) -> None:
         response = parse_tester_response(tester_json("Соедините с оператором.", end=True, reason="needs_human"))
@@ -108,7 +108,7 @@ class LLMSyntheticTesterTests(unittest.TestCase):
 
     def test_invalid_llm_response_becomes_controlled_runner_error(self) -> None:
         result = ConversationRunner(
-            tester=LLMSyntheticTester(client=FakeLLMClient(["not-json"])),
+            tester=LLMSyntheticTester(provider=FakeLLMProvider(["not-json"])),
             agent_adapter=DeterministicDummyAgentAdapter(),
         ).run(scenario=self.scenario, agent=demo_agent())
 
@@ -118,7 +118,7 @@ class LLMSyntheticTesterTests(unittest.TestCase):
     def test_tester_termination_completes_conversation(self) -> None:
         result = ConversationRunner(
             tester=LLMSyntheticTester(
-                client=FakeLLMClient([tester_json("Спасибо, до свидания.", end=True, reason="done")])
+                provider=FakeLLMProvider([tester_json("Спасибо, до свидания.", end=True, reason="done")])
             ),
             agent_adapter=DeterministicDummyAgentAdapter(),
         ).run(scenario=self.scenario, agent=demo_agent())
@@ -130,7 +130,7 @@ class LLMSyntheticTesterTests(unittest.TestCase):
         short_scenario = replace(self.scenario, max_turns=2)
         result = ConversationRunner(
             tester=LLMSyntheticTester(
-                client=FakeLLMClient([tester_json("Вопрос 1"), tester_json("Вопрос 2")])
+                provider=FakeLLMProvider([tester_json("Вопрос 1"), tester_json("Вопрос 2")])
             ),
             agent_adapter=EndlessAgent(),
         ).run(scenario=short_scenario, agent=demo_agent())
@@ -152,13 +152,13 @@ class LLMSyntheticTesterTests(unittest.TestCase):
 
     def test_cli_reports_missing_api_key_without_stack_trace(self) -> None:
         stderr = io.StringIO()
-        environment = {key: value for key, value in os.environ.items() if key != "OPENAI_API_KEY"}
+        environment = {key: value for key, value in os.environ.items() if key != "DEEPSEEK_API_KEY"}
 
         with patch.dict(os.environ, environment, clear=True), redirect_stderr(stderr):
             result = main(["run-llm-demo"])
 
         self.assertEqual(result, 2)
-        self.assertIn("OPENAI_API_KEY is not set", stderr.getvalue())
+        self.assertIn("DEEPSEEK_API_KEY is not set", stderr.getvalue())
         self.assertNotIn("Traceback", stderr.getvalue())
 
 

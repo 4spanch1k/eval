@@ -29,4 +29,5 @@ Behavioral constraints:
 Transcript so far:
 {transcript}
 
-Return only the requested JSON object for your next customer turn."""
+Return only a JSON object with this exact shape for your next customer turn:
+{{"message":"your next customer utterance","end_conversation":false,"end_reason":null}}"""
