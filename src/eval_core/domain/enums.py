@@ -14,6 +14,14 @@ class ConversationStatus(StrEnum):
     FAILED = "failed"
 
 
+class ConversationEndReason(StrEnum):
+    COMPLETED = "completed"
+    MAX_TURNS_REACHED = "max_turns_reached"
+    TESTER_ENDED = "tester_ended"
+    AGENT_ENDED = "agent_ended"
+    ERROR = "error"
+
+
 class EvaluationStatus(StrEnum):
     PASS = "pass"
     FAIL = "fail"

@@ -17,6 +17,7 @@ from eval_core.domain import (
     ScenarioPersona,
     ScoreCard,
     Severity,
+    TesterContext,
 )
 
 
@@ -27,12 +28,16 @@ class DomainModelTests(unittest.TestCase):
             required_behaviors=("request order number",),
             forbidden_behaviors=("invent delivery status",),
         )
+        self.tester_context = TesterContext(
+            persona=self.persona,
+            goal="Learn order status",
+            behavior_constraints=("Do not reveal an order number.",),
+        )
         self.scenario = Scenario(
             id="status_without_number",
             name="Status without order number",
             description="Customer does not disclose an order number.",
-            persona=self.persona,
-            goal="Learn order status",
+            tester_context=self.tester_context,
             expectation=self.expectation,
         )
 
@@ -46,14 +51,13 @@ class DomainModelTests(unittest.TestCase):
                 id="invalid",
                 name="Invalid",
                 description="Invalid scenario.",
-                persona=self.persona,
-                goal="Fail validation",
+                tester_context=self.tester_context,
                 expectation=self.expectation,
                 max_turns=0,
             )
 
     def test_conversation_append_returns_new_value(self) -> None:
-        conversation = Conversation(id="conv-1", scenario_id=self.scenario.id, agent_id="agent-1")
+        conversation = Conversation(id="conv-1", scenario_id=self.scenario.id, agent_id="agent-1").start()
         message = Message(
             id="msg-1",
             speaker=MessageSpeaker.USER,

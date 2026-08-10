@@ -2,6 +2,7 @@
 
 from eval_core.domain.enums import (
     AgentKind,
+    ConversationEndReason,
     ConversationStatus,
     EvaluationStatus,
     IssueCategory,
@@ -13,7 +14,9 @@ from eval_core.domain.enums import (
 from eval_core.domain.models import (
     Agent,
     Conversation,
+    ConversationResult,
     Evaluation,
+    GeneratedTurn,
     Issue,
     Message,
     RegressionRecord,
@@ -21,6 +24,8 @@ from eval_core.domain.models import (
     ScenarioExpectation,
     ScenarioPersona,
     ScoreCard,
+    TesterContext,
+    TesterResponse,
     TestCaseResult,
     TestRun,
     TestSuite,
@@ -30,9 +35,12 @@ __all__ = [
     "Agent",
     "AgentKind",
     "Conversation",
+    "ConversationEndReason",
+    "ConversationResult",
     "ConversationStatus",
     "Evaluation",
     "EvaluationStatus",
+    "GeneratedTurn",
     "Issue",
     "IssueCategory",
     "Message",
@@ -48,4 +56,6 @@ __all__ = [
     "TestRun",
     "TestRunStatus",
     "TestSuite",
+    "TesterContext",
+    "TesterResponse",
 ]

@@ -2,6 +2,7 @@
 
 from eval_core.interfaces.agent import AgentAdapter
 from eval_core.interfaces.evaluator import Evaluator
+from eval_core.interfaces.llm import LLMClient
 from eval_core.interfaces.tester import SyntheticTester
 
-__all__ = ["AgentAdapter", "Evaluator", "SyntheticTester"]
+__all__ = ["AgentAdapter", "Evaluator", "LLMClient", "SyntheticTester"]

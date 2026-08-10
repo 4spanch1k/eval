@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 
 from eval_core.domain.enums import (
     AgentKind,
+    ConversationEndReason,
     ConversationStatus,
     EvaluationStatus,
     IssueCategory,
@@ -15,6 +16,8 @@ from eval_core.domain.enums import (
 
 
 def _require_text(value: str, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
     normalized = value.strip()
     if not normalized:
         raise ValueError(f"{field_name} must not be empty")
@@ -40,15 +43,34 @@ class ScenarioPersona:
 
 
 @dataclass(frozen=True, slots=True)
+class TesterContext:
+    """Scenario data that a synthetic tester is permitted to see."""
+
+    persona: ScenarioPersona
+    goal: str
+    behavior_constraints: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "goal", _require_text(self.goal, "goal"))
+        constraints = tuple(
+            _require_text(item, "behavior_constraints item") for item in self.behavior_constraints
+        )
+        object.__setattr__(self, "behavior_constraints", constraints)
+
+
+@dataclass(frozen=True, slots=True)
 class ScenarioExpectation:
     required_behaviors: tuple[str, ...] = ()
     forbidden_behaviors: tuple[str, ...] = ()
+    expected_outcome: str = ""
 
     def __post_init__(self) -> None:
         required = tuple(_require_text(item, "required_behaviors item") for item in self.required_behaviors)
         forbidden = tuple(_require_text(item, "forbidden_behaviors item") for item in self.forbidden_behaviors)
         object.__setattr__(self, "required_behaviors", required)
         object.__setattr__(self, "forbidden_behaviors", forbidden)
+        if self.expected_outcome:
+            object.__setattr__(self, "expected_outcome", _require_text(self.expected_outcome, "expected_outcome"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +78,8 @@ class Scenario:
     id: str
     name: str
     description: str
-    persona: ScenarioPersona
-    goal: str
+    tester_context: TesterContext
     expectation: ScenarioExpectation
-    behavior: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     max_turns: int = 8
 
@@ -67,10 +87,8 @@ class Scenario:
         object.__setattr__(self, "id", _require_text(self.id, "id"))
         object.__setattr__(self, "name", _require_text(self.name, "name"))
         object.__setattr__(self, "description", _require_text(self.description, "description"))
-        object.__setattr__(self, "goal", _require_text(self.goal, "goal"))
         if self.max_turns < 1:
             raise ValueError("max_turns must be at least 1")
-        object.__setattr__(self, "behavior", tuple(_require_text(item, "behavior item") for item in self.behavior))
         object.__setattr__(self, "tags", tuple(_require_text(item, "tags item") for item in self.tags))
 
 
@@ -114,6 +132,8 @@ class Message:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _require_text(self.id, "id"))
+        if not isinstance(self.speaker, MessageSpeaker):
+            raise TypeError("speaker must be a MessageSpeaker")
         object.__setattr__(self, "content", _require_text(self.content, "content"))
         if self.turn_index < 0:
             raise ValueError("turn_index must not be negative")
@@ -131,6 +151,8 @@ class Conversation:
         object.__setattr__(self, "id", _require_text(self.id, "id"))
         object.__setattr__(self, "scenario_id", _require_text(self.scenario_id, "scenario_id"))
         object.__setattr__(self, "agent_id", _require_text(self.agent_id, "agent_id"))
+        if not isinstance(self.status, ConversationStatus):
+            raise TypeError("status must be a ConversationStatus")
         messages = tuple(self.messages)
         expected_turns = tuple(range(len(messages)))
         actual_turns = tuple(message.turn_index for message in messages)
@@ -139,9 +161,92 @@ class Conversation:
         object.__setattr__(self, "messages", messages)
 
     def append(self, message: Message) -> Conversation:
+        if self.status is not ConversationStatus.RUNNING:
+            raise ValueError("messages can be appended only while a conversation is running")
         if message.turn_index != len(self.messages):
             raise ValueError("message turn_index must follow the existing conversation")
         return replace(self, messages=(*self.messages, message))
+
+    def start(self) -> Conversation:
+        if self.status is not ConversationStatus.PENDING:
+            raise ValueError("only a pending conversation can be started")
+        return replace(self, status=ConversationStatus.RUNNING)
+
+    def finish(self, status: ConversationStatus) -> Conversation:
+        if self.status is not ConversationStatus.RUNNING:
+            raise ValueError("only a running conversation can be finished")
+        if status not in {ConversationStatus.COMPLETED, ConversationStatus.FAILED}:
+            raise ValueError("a finished conversation must be completed or failed")
+        return replace(self, status=status)
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedTurn:
+    """A participant response before the runner assigns message identity and position."""
+
+    speaker: MessageSpeaker
+    content: str
+    end_conversation: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.speaker, MessageSpeaker):
+            raise TypeError("speaker must be a MessageSpeaker")
+        object.__setattr__(self, "content", _require_text(self.content, "content"))
+        if not isinstance(self.end_conversation, bool):
+            raise TypeError("end_conversation must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class TesterResponse:
+    """Validated structured response emitted by the LLM synthetic tester."""
+
+    message: str
+    end_conversation: bool
+    end_reason: str | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "message", _require_text(self.message, "message"))
+        if not isinstance(self.end_conversation, bool):
+            raise TypeError("end_conversation must be a bool")
+        if self.end_reason is not None:
+            if not isinstance(self.end_reason, str):
+                raise TypeError("end_reason must be a string or None")
+            object.__setattr__(self, "end_reason", _require_text(self.end_reason, "end_reason"))
+        if self.end_conversation and self.end_reason is None:
+            raise ValueError("end_reason is required when ending a conversation")
+        if not self.end_conversation and self.end_reason is not None:
+            raise ValueError("end_reason must be None while continuing a conversation")
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationResult:
+    """Complete in-memory transcript and the reason a runner stopped."""
+
+    conversation: Conversation
+    reason: ConversationEndReason
+    turns: int
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.conversation.status not in {ConversationStatus.COMPLETED, ConversationStatus.FAILED}:
+            raise ValueError("conversation result requires a finished conversation")
+        if not isinstance(self.reason, ConversationEndReason):
+            raise TypeError("reason must be a ConversationEndReason")
+        if self.turns < 0:
+            raise ValueError("turns must not be negative")
+        if self.reason is ConversationEndReason.ERROR:
+            if self.conversation.status is not ConversationStatus.FAILED:
+                raise ValueError("an error result requires a failed conversation")
+            if self.error is None:
+                raise ValueError("an error result requires an error message")
+        elif self.conversation.status is not ConversationStatus.COMPLETED:
+            raise ValueError("a non-error result requires a completed conversation")
+        if self.error is not None:
+            object.__setattr__(self, "error", _require_text(self.error, "error"))
+
+    @property
+    def transcript(self) -> tuple[Message, ...]:
+        return self.conversation.messages
 
 
 @dataclass(frozen=True, slots=True)
