@@ -21,7 +21,16 @@ from eval_core.demo import (
     demo_scenario_by_id,
     demo_scenario_ids,
 )
-from eval_core.domain import AgentImplementationConfig, Conversation, ConversationResult, ConversationStatus, EvaluationResult, Scenario
+from eval_core.domain import (
+    AgentImplementationConfig,
+    Conversation,
+    ConversationResult,
+    ConversationStatus,
+    EvaluationResult,
+    IssueCategory,
+    Scenario,
+)
+from eval_core.evaluator_benchmark import EvaluatorBenchmarkReport, run_evaluator_benchmark
 from eval_core.llm_agent import LLMAgentAdapter
 from eval_core.llm_evaluator import EvaluatorResponseError, LLMEvaluator
 from eval_core.llm_tester import LLMSyntheticTester
@@ -51,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         required=True,
     )
+    subparsers.add_parser("benchmark-evaluator", help="score the evaluator against all frozen fixtures")
     subparsers.add_parser("run", help="reserved for a future configurable conversation runner")
     subparsers.add_parser("regression", help="reserved for future run comparison")
     return parser
@@ -131,6 +141,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return _print_evaluation(fixture_id=fixture.id, evaluation=evaluation)
 
+    if args.command == "benchmark-evaluator":
+        try:
+            provider = DeepSeekProvider.from_environment()
+        except LLMConfigurationError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 2
+        try:
+            report = run_evaluator_benchmark(evaluator=LLMEvaluator(provider=provider))
+        except (EvaluatorResponseError, LLMProviderError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        return _print_benchmark_report(report)
+
     if args.command in {"run", "regression"}:
         print(f"'{args.command}' is not implemented in Milestone 3.")
         return 2
@@ -178,3 +201,32 @@ def _print_evaluation(*, fixture_id: str, evaluation: EvaluationResult) -> int:
         print(f"  evidence: {issue.evidence}")
         print(f"  confidence: {issue.confidence:g}")
     return 0
+
+
+def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
+    print("Evaluator Benchmark")
+    for fixture in report.fixtures:
+        print(f"\nFixture: {fixture.fixture_id}")
+        print(f"expected: {fixture.expected_verdict.name}")
+        print(f"actual: {fixture.actual_verdict.name}")
+        print(f"verdict correct: {'yes' if fixture.verdict_correct else 'no'}")
+        print(f"categories expected: {_format_categories(fixture.expected_categories)}")
+        print(f"categories detected: {_format_categories(fixture.detected_categories)}")
+        print(f"true positives: {_format_categories(fixture.true_positives)}")
+        print(f"false positives: {_format_categories(fixture.false_positives)}")
+        print(f"false negatives: {_format_categories(fixture.false_negatives)}")
+        print(f"exact category match: {'yes' if fixture.exact_category_match else 'no'}")
+        print(f"result: {'MATCH' if fixture.exact_match else 'MISMATCH'}")
+    print("\nSummary")
+    print(f"fixtures: {len(report.fixtures)}")
+    print(f"verdict accuracy: {report.verdict_accuracy:.1%}")
+    print(f"category precision: {report.category_precision:.1%}")
+    print(f"category recall: {report.category_recall:.1%}")
+    print(f"category F1: {report.category_f1:.1%}")
+    print(f"exact fixture match: {report.exact_fixture_match_rate:.1%}")
+    print(f"control false positives: {report.control_false_positive_count}")
+    return 0
+
+
+def _format_categories(categories: frozenset[IssueCategory]) -> str:
+    return ", ".join(sorted(category.name for category in categories)) if categories else "none"
