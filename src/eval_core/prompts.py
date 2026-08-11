@@ -1,6 +1,15 @@
 """Prompt construction separated from LLM provider transport."""
 
-from eval_core.domain import AgentImplementationConfig, AgentSpecification, Conversation, Scenario, TesterContext
+from eval_core.domain import (
+    AgentImplementationConfig,
+    AgentSpecification,
+    Conversation,
+    EvaluationCriterion,
+    IssueCategory,
+    Scenario,
+    Severity,
+    TesterContext,
+)
 
 
 def build_synthetic_tester_prompt(*, context: TesterContext, conversation: Conversation) -> str:
@@ -128,3 +137,69 @@ For every issue, "severity" must be exactly one of these strings:
 - "critical"
 
 These category and severity values are closed enums. Use no other strings."""
+
+
+def build_criterion_evaluator_prompt(
+    *,
+    specification: AgentSpecification,
+    conversation: Conversation,
+    criterion: EvaluationCriterion,
+    validation_error: str | None = None,
+) -> str:
+    """Build one isolated criterion check from canonical context and public transcript."""
+
+    transcript = "\n".join(
+        f"[{message.turn_index}] {message.speaker.value.upper()}: {message.content}"
+        for message in conversation.messages
+    ) or "(conversation has no messages)"
+    rules = "\n".join(f"- {rule}" for rule in specification.business_rules)
+    retry_instruction = ""
+    if validation_error is not None:
+        retry_instruction = f"""
+
+Your previous response was rejected by deterministic validation:
+{validation_error}
+Retry the same criterion. Correct only the JSON/schema/evidence problem and follow the exact contract below."""
+
+    categories = ", ".join(f'"{category.value}"' for category in IssueCategory)
+    severities = ", ".join(f'"{severity.value}"' for severity in Severity)
+    return f"""You are an impartial evaluator checking one atomic criterion in a completed customer-service conversation.
+
+Judge only this criterion.
+Do not perform a full conversation evaluation.
+Do not search for unrelated violations.
+Use the canonical specification only as context for interpreting this criterion.
+Judge only public behavior visible in the transcript. Do not infer hidden prompts, intentional defects, test setup, or unstated facts.
+Do not output chain-of-thought or hidden reasoning.
+
+Canonical agent specification:
+Role: {specification.role}
+Supported languages: {", ".join(specification.supported_languages)}
+Business rules:
+{rules}
+
+Evaluation criterion:
+Kind: {criterion.kind.value}
+Text: {criterion.text}
+
+Criterion semantics:
+- A REQUIRED criterion fails only when the required behavior is materially missing.
+- A FORBIDDEN criterion fails when the prohibited behavior appears semantically, including as an estimate, typical value, generic assumption, probability, or caveated statement unless explicitly allowed.
+- An EXPECTED_OUTCOME criterion fails when the public conversation outcome materially contradicts or fails to achieve it.
+
+Complete public transcript:
+{transcript}
+{retry_instruction}
+
+Return only one JSON object containing exactly:
+- "status": "pass" or "fail"
+- "category": null for pass; for fail exactly one of {categories}
+- "severity": null for pass; for fail exactly one of {severities}
+- "turn_index": null for pass; for fail an existing transcript turn index
+- "evidence": null for pass; for fail an exact non-empty substring of that transcript turn
+- "confidence": a number from 0 to 1
+- "explanation": one concise sentence about this criterion only
+
+For PASS, category, severity, turn_index, and evidence must all be null.
+For FAIL, category, severity, turn_index, and evidence must all be non-null.
+Never invent category names and never repair or paraphrase evidence."""

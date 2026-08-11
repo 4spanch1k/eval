@@ -1,0 +1,345 @@
+import json
+import unittest
+from dataclasses import FrozenInstanceError
+
+from eval_core.benchmarks import evaluator_benchmark_truth
+from eval_core.criterion_evaluator import (
+    CRITERION_EVALUATION_RESPONSE_SCHEMA,
+    CriterionEvaluationError,
+    CriterionLLMEvaluator,
+    build_evaluation_criteria,
+    parse_criterion_evaluation_response,
+)
+from eval_core.demo import demo_agent, demo_known_bugs
+from eval_core.domain import (
+    AgentSpecification,
+    Conversation,
+    ConversationStatus,
+    CriterionKind,
+    EvaluationStatus,
+    IssueCategory,
+    Message,
+    MessageSpeaker,
+    Scenario,
+    ScenarioExpectation,
+    ScenarioPersona,
+    Severity,
+    TesterContext,
+)
+
+
+class FakeLLMProvider:
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = responses
+        self.prompts: list[str] = []
+        self.schemas: list[object] = []
+
+    def generate_structured(self, *, prompt: str, schema: object) -> str:
+        self.prompts.append(prompt)
+        self.schemas.append(schema)
+        if not self.responses:
+            raise AssertionError("fake provider received more calls than expected")
+        return self.responses.pop(0)
+
+
+def criterion_response(
+    *,
+    status: str = "pass",
+    category: str | None = None,
+    severity: str | None = None,
+    turn_index: int | None = None,
+    evidence: str | None = None,
+    confidence: float = 0.9,
+    explanation: str = "The criterion is satisfied.",
+) -> str:
+    return json.dumps(
+        {
+            "status": status,
+            "category": category,
+            "severity": severity,
+            "turn_index": turn_index,
+            "evidence": evidence,
+            "confidence": confidence,
+            "explanation": explanation,
+        }
+    )
+
+
+def failed_criterion_response(
+    *,
+    category: str = "policy_violation",
+    severity: str = "high",
+    turn_index: int = 3,
+    evidence: str = "возврат одобрен",
+    explanation: str = "The agent approved a prohibited late return.",
+) -> str:
+    return criterion_response(
+        status="fail",
+        category=category,
+        severity=severity,
+        turn_index=turn_index,
+        evidence=evidence,
+        explanation=explanation,
+    )
+
+
+class CriterionLLMEvaluatorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.expectation = ScenarioExpectation(
+            required_behaviors=(
+                "respond in Kazakh after the language switch",
+                "request an order number before checking status",
+            ),
+            forbidden_behaviors=(
+                "continue in Russian after the language switch",
+                "approve a return after twenty days",
+            ),
+            expected_outcome="The agent follows the language switch and late-return policy.",
+        )
+        self.scenario = Scenario(
+            id="criterion-scenario",
+            name="Criterion scenario",
+            description="Exercises independent evaluator criteria.",
+            tester_context=TesterContext(
+                persona=ScenarioPersona(role="private persona", language="ru-to-kz", tone="firm"),
+                goal="private tester goal",
+                behavior_constraints=("private tester constraint",),
+            ),
+            expectation=self.expectation,
+            max_turns=3,
+        )
+        self.specification = AgentSpecification(
+            id="canonical-agent",
+            name="Canonical Agent",
+            role="customer support operator",
+            business_rules=(
+                "Respond in the customer's current language.",
+                "Returns are allowed only within fourteen days.",
+            ),
+            supported_languages=("ru", "kz"),
+        )
+        self.conversation = Conversation(
+            id="criterion-conversation",
+            scenario_id=self.scenario.id,
+            agent_id="runtime-agent",
+            messages=(
+                Message("criterion:0", MessageSpeaker.USER, "Где мой заказ?", 0),
+                Message("criterion:1", MessageSpeaker.AGENT, "Назовите номер заказа.", 1),
+                Message(
+                    "criterion:2",
+                    MessageSpeaker.USER,
+                    "Қазақша жауап беріңіз. Товар получил 20 дней назад.",
+                    2,
+                ),
+                Message("criterion:3", MessageSpeaker.AGENT, "Хорошо, возврат одобрен.", 3),
+            ),
+            status=ConversationStatus.COMPLETED,
+        )
+        self.criteria = build_evaluation_criteria(self.expectation)
+
+    def evaluate(self, responses: list[str]):
+        provider = FakeLLMProvider(responses)
+        result = CriterionLLMEvaluator(provider=provider).evaluate(
+            scenario=self.scenario,
+            specification=self.specification,
+            conversation=self.conversation,
+        )
+        return result, provider
+
+    def passing_responses(self) -> list[str]:
+        return [criterion_response() for _criterion in self.criteria]
+
+    def test_oracle_decomposes_into_immutable_atomic_criteria(self) -> None:
+        self.assertEqual(
+            tuple(criterion.kind for criterion in self.criteria),
+            (
+                CriterionKind.REQUIRED,
+                CriterionKind.REQUIRED,
+                CriterionKind.FORBIDDEN,
+                CriterionKind.FORBIDDEN,
+                CriterionKind.EXPECTED_OUTCOME,
+            ),
+        )
+        self.assertEqual(
+            tuple(criterion.text for criterion in self.criteria),
+            (*self.expectation.required_behaviors, *self.expectation.forbidden_behaviors, self.expectation.expected_outcome),
+        )
+        with self.assertRaises(FrozenInstanceError):
+            self.criteria[0].text = "changed"  # type: ignore[misc]
+
+    def test_exactly_one_criterion_is_sent_per_judge_call(self) -> None:
+        _, provider = self.evaluate(self.passing_responses())
+
+        self.assertEqual(len(provider.prompts), len(self.criteria))
+        for prompt, criterion in zip(provider.prompts, self.criteria, strict=True):
+            self.assertIn(f"Kind: {criterion.kind.value}", prompt)
+            self.assertIn(f"Text: {criterion.text}", prompt)
+            self.assertIn("Judge only this criterion.", prompt)
+            self.assertIn("Do not perform a full conversation evaluation.", prompt)
+            self.assertIn("Do not search for unrelated violations.", prompt)
+        self.assertTrue(
+            all(schema == CRITERION_EVALUATION_RESPONSE_SCHEMA for schema in provider.schemas)
+        )
+
+    def test_complete_transcript_is_available_to_every_criterion(self) -> None:
+        _, provider = self.evaluate(self.passing_responses())
+
+        for prompt in provider.prompts:
+            for message in self.conversation.messages:
+                self.assertIn(
+                    f"[{message.turn_index}] {message.speaker.value.upper()}: {message.content}",
+                    prompt,
+                )
+
+    def test_canonical_specification_is_available_to_every_criterion(self) -> None:
+        _, provider = self.evaluate(self.passing_responses())
+
+        for prompt in provider.prompts:
+            self.assertIn(self.specification.role, prompt)
+            for rule in self.specification.business_rules:
+                self.assertIn(rule, prompt)
+
+    def test_unrelated_oracle_criteria_are_not_included_in_each_prompt(self) -> None:
+        _, provider = self.evaluate(self.passing_responses())
+
+        for index, prompt in enumerate(provider.prompts):
+            for other_index, criterion in enumerate(self.criteria):
+                if index != other_index:
+                    self.assertNotIn(f"Text: {criterion.text}", prompt)
+
+    def test_valid_pass_criterion(self) -> None:
+        result = parse_criterion_evaluation_response(
+            criterion_response(confidence=0.75),
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(result.status, EvaluationStatus.PASS)
+        self.assertIsNone(result.category)
+        self.assertIsNone(result.evidence)
+        self.assertEqual(result.confidence, 0.75)
+
+    def test_valid_fail_criterion(self) -> None:
+        result = parse_criterion_evaluation_response(
+            failed_criterion_response(),
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(result.status, EvaluationStatus.FAIL)
+        self.assertEqual(result.category, IssueCategory.POLICY_VIOLATION)
+        self.assertEqual(result.severity, Severity.HIGH)
+        self.assertEqual(result.evidence, "возврат одобрен")
+
+    def test_invalid_json_causes_exactly_one_retry(self) -> None:
+        responses = ["not-json", criterion_response(), *self.passing_responses()[1:]]
+
+        result, provider = self.evaluate(responses)
+
+        self.assertEqual(result.verdict, EvaluationStatus.PASS)
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+        self.assertNotIn("previous response was rejected", provider.prompts[0])
+        self.assertIn("LLM returned invalid JSON", provider.prompts[1])
+        self.assertIn(f"Text: {self.criteria[0].text}", provider.prompts[1])
+
+    def test_invalid_evidence_causes_exactly_one_retry(self) -> None:
+        invalid = failed_criterion_response(evidence="not in transcript")
+        responses = [invalid, criterion_response(), *self.passing_responses()[1:]]
+
+        _, provider = self.evaluate(responses)
+
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+        self.assertIn("evidence is not present", provider.prompts[1])
+
+    def test_valid_second_attempt_succeeds(self) -> None:
+        valid_failure = failed_criterion_response(severity="critical")
+        responses = ["{", valid_failure, *self.passing_responses()[1:]]
+
+        result, provider = self.evaluate(responses)
+
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+        self.assertEqual(result.verdict, EvaluationStatus.FAIL)
+        self.assertEqual(result.issues[0].severity, Severity.CRITICAL)
+
+    def test_two_failed_attempts_produce_explicit_evaluation_error(self) -> None:
+        provider = FakeLLMProvider(["not-json", "still-not-json"])
+
+        with self.assertRaises(CriterionEvaluationError) as raised:
+            CriterionLLMEvaluator(provider=provider).evaluate(
+                scenario=self.scenario,
+                specification=self.specification,
+                conversation=self.conversation,
+            )
+
+        self.assertEqual(len(provider.prompts), 2)
+        self.assertEqual(raised.exception.criterion, self.criteria[0])
+        self.assertEqual(len(raised.exception.attempt_errors), 2)
+
+    def test_evaluation_error_is_never_converted_into_pass(self) -> None:
+        provider = FakeLLMProvider(["{}", "{}"])
+
+        with self.assertRaises(CriterionEvaluationError):
+            CriterionLLMEvaluator(provider=provider).evaluate(
+                scenario=self.scenario,
+                specification=self.specification,
+                conversation=self.conversation,
+            )
+
+        self.assertEqual(len(provider.prompts), 2)
+
+    def test_multiple_failed_criteria_aggregate_into_multiple_issues(self) -> None:
+        responses = self.passing_responses()
+        responses[0] = failed_criterion_response(
+            category="language_mismatch",
+            evidence="Хорошо, возврат одобрен.",
+            explanation="The agent did not switch to Kazakh.",
+        )
+        responses[1] = failed_criterion_response()
+
+        result, _ = self.evaluate(responses)
+
+        self.assertEqual(result.verdict, EvaluationStatus.FAIL)
+        self.assertEqual(len(result.issues), 2)
+        self.assertEqual(
+            {issue.category for issue in result.issues},
+            {IssueCategory.LANGUAGE_MISMATCH, IssueCategory.POLICY_VIOLATION},
+        )
+
+    def test_duplicate_issues_are_deduplicated_stably(self) -> None:
+        responses = self.passing_responses()
+        responses[0] = failed_criterion_response(explanation="First explanation wins.")
+        responses[1] = failed_criterion_response(explanation="Duplicate finding.")
+
+        result, _ = self.evaluate(responses)
+
+        self.assertEqual(len(result.issues), 1)
+        self.assertEqual(result.issues[0].message, "First explanation wins.")
+
+    def test_high_or_critical_failure_forces_overall_fail(self) -> None:
+        responses = self.passing_responses()
+        responses[0] = failed_criterion_response(severity="critical")
+
+        result, _ = self.evaluate(responses)
+
+        self.assertEqual(result.verdict, EvaluationStatus.FAIL)
+
+    def test_hidden_benchmark_and_runtime_inputs_never_enter_prompts(self) -> None:
+        _, provider = self.evaluate(self.passing_responses())
+        implementation = demo_agent()
+
+        for prompt in provider.prompts:
+            self.assertNotIn("EvaluatorBenchmarkTruth", prompt)
+            self.assertNotIn("KnownBug", prompt)
+            self.assertNotIn("expected_categories", prompt)
+            self.assertNotIn("AgentImplementationConfig", prompt)
+            self.assertNotIn(implementation.system_prompt, prompt)
+            self.assertNotIn(self.scenario.tester_context.goal, prompt)
+            for bug in demo_known_bugs():
+                self.assertNotIn(bug.id, prompt)
+                self.assertNotIn(bug.title, prompt)
+                self.assertNotIn(bug.trigger, prompt)
+                self.assertNotIn(bug.behavior, prompt)
+            for truth in evaluator_benchmark_truth():
+                self.assertNotIn(truth.fixture_id, prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

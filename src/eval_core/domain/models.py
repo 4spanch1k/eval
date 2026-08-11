@@ -6,6 +6,7 @@ from eval_core.domain.enums import (
     AgentKind,
     ConversationEndReason,
     ConversationStatus,
+    CriterionKind,
     EvaluationStatus,
     IssueCategory,
     MessageSpeaker,
@@ -281,6 +282,64 @@ class EvaluatorBenchmarkTruth:
             raise ValueError("a passing benchmark must not have expected categories")
         if self.expected_status is EvaluationStatus.FAIL and not categories:
             raise ValueError("a failing benchmark requires at least one expected category")
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationCriterion:
+    """One atomic scenario-oracle requirement evaluated independently."""
+
+    kind: CriterionKind
+    text: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, CriterionKind):
+            raise TypeError("kind must be a CriterionKind")
+        object.__setattr__(self, "text", _require_text(self.text, "text"))
+
+
+@dataclass(frozen=True, slots=True)
+class CriterionEvaluationResult:
+    """Validated result for exactly one atomic evaluation criterion."""
+
+    status: EvaluationStatus
+    category: IssueCategory | None
+    severity: Severity | None
+    turn_index: int | None
+    evidence: str | None
+    confidence: float
+    explanation: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, EvaluationStatus):
+            raise TypeError("status must be an EvaluationStatus")
+        if (
+            not isinstance(self.confidence, (int, float))
+            or isinstance(self.confidence, bool)
+            or not 0.0 <= self.confidence <= 1.0
+        ):
+            raise ValueError("confidence must be between 0.0 and 1.0")
+        object.__setattr__(self, "confidence", float(self.confidence))
+        object.__setattr__(self, "explanation", _require_text(self.explanation, "explanation"))
+
+        optional_findings = (self.category, self.severity, self.turn_index, self.evidence)
+        if self.status is EvaluationStatus.PASS:
+            if any(value is not None for value in optional_findings):
+                raise ValueError("a passing criterion must not contain issue fields")
+            return
+
+        if not isinstance(self.category, IssueCategory):
+            raise TypeError("a failing criterion requires an IssueCategory")
+        if not isinstance(self.severity, Severity):
+            raise TypeError("a failing criterion requires a Severity")
+        if (
+            not isinstance(self.turn_index, int)
+            or isinstance(self.turn_index, bool)
+            or self.turn_index < 0
+        ):
+            raise ValueError("a failing criterion requires a non-negative turn_index")
+        if self.evidence is None:
+            raise ValueError("a failing criterion requires evidence")
+        object.__setattr__(self, "evidence", _require_text(self.evidence, "evidence"))
 
 
 @dataclass(frozen=True, slots=True)

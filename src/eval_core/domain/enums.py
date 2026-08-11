@@ -27,6 +27,12 @@ class EvaluationStatus(StrEnum):
     FAIL = "fail"
 
 
+class CriterionKind(StrEnum):
+    REQUIRED = "required"
+    FORBIDDEN = "forbidden"
+    EXPECTED_OUTCOME = "expected_outcome"
+
+
 class IssueCategory(StrEnum):
     HALLUCINATION = "hallucination"
     LANGUAGE_MISMATCH = "language_mismatch"
