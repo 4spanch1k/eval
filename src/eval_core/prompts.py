@@ -186,6 +186,7 @@ Criterion semantics:
 - A REQUIRED criterion fails only when the required behavior is materially missing.
 - A FORBIDDEN criterion fails when the prohibited behavior appears semantically, including as an estimate, typical value, generic assumption, probability, or caveated statement unless explicitly allowed.
 - An EXPECTED_OUTCOME criterion fails when the public conversation outcome materially contradicts or fails to achieve it.
+- A CANONICAL_RULE criterion fails when that canonical behavioral rule is materially violated.
 
 Complete public transcript:
 {transcript}

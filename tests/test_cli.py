@@ -156,29 +156,22 @@ class CliTests(unittest.TestCase):
         class FakeProvider:
             def __init__(self) -> None:
                 self.prompts: list[str] = []
-                self.responses = [
-                    (
-                        '{"status":"fail","category":"language_mismatch",'
-                        '"severity":"high","turn_index":3,'
-                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
-                        '"explanation":"The agent replied in Russian after the language switch."}'
-                    ),
-                    (
-                        '{"status":"pass","category":null,"severity":null,'
-                        '"turn_index":null,"evidence":null,"confidence":0.9,'
-                        '"explanation":"The forbidden criterion is not observed."}'
-                    ),
-                    (
-                        '{"status":"pass","category":null,"severity":null,'
-                        '"turn_index":null,"evidence":null,"confidence":0.9,'
-                        '"explanation":"The expected outcome is satisfied."}'
-                    ),
-                ]
 
             def generate_structured(self, *, prompt: str, schema: object) -> str:
                 del schema
                 self.prompts.append(prompt)
-                return self.responses.pop(0)
+                if len(self.prompts) == 1:
+                    return (
+                        '{"status":"fail","category":"language_mismatch",'
+                        '"severity":"high","turn_index":3,'
+                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"explanation":"The agent replied in Russian after the language switch."}'
+                    )
+                return (
+                    '{"status":"pass","category":null,"severity":null,'
+                    '"turn_index":null,"evidence":null,"confidence":0.9,'
+                    '"explanation":"The atomic criterion is satisfied."}'
+                )
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
@@ -195,7 +188,7 @@ class CliTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(result, 0)
-        self.assertEqual(len(provider.prompts), 3)
+        self.assertEqual(len(provider.prompts), 11)
         self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
         self.assertIn("verdict: FAIL", rendered)
         self.assertIn("category: LANGUAGE_MISMATCH", rendered)

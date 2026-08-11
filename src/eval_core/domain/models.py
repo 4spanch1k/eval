@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 
 from eval_core.domain.enums import (
     AgentKind,
@@ -523,22 +523,46 @@ class EvaluationResult:
     verdict: EvaluationStatus
     issues: tuple[EvaluationIssue, ...]
     summary: str
+    _contract_failed: InitVar[bool] = False
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _contract_failed: bool) -> None:
         if not isinstance(self.verdict, EvaluationStatus):
             raise TypeError("verdict must be an EvaluationStatus")
+        if not isinstance(_contract_failed, bool):
+            raise TypeError("_contract_failed must be a bool")
         object.__setattr__(self, "summary", _require_text(self.summary, "summary"))
         issues = tuple(self.issues)
         if not all(isinstance(issue, EvaluationIssue) for issue in issues):
             raise TypeError("issues must contain only EvaluationIssue values")
         object.__setattr__(self, "issues", issues)
+        if _contract_failed and not issues:
+            raise ValueError("a contractual failure requires at least one issue")
         derived_verdict = (
             EvaluationStatus.FAIL
-            if any(issue.severity in {Severity.HIGH, Severity.CRITICAL} for issue in issues)
+            if _contract_failed
+            or any(issue.severity in {Severity.HIGH, Severity.CRITICAL} for issue in issues)
             else EvaluationStatus.PASS
         )
         if self.verdict is not derived_verdict:
-            raise ValueError("verdict must match the highest valid issue severity")
+            raise ValueError("verdict must match the applicable evaluation semantics")
+
+    @classmethod
+    def from_contract_criteria(
+        cls,
+        *,
+        issues: tuple[EvaluationIssue, ...],
+        summary: str,
+        has_failed_criterion: bool,
+    ) -> EvaluationResult:
+        """Build a result whose verdict is owned by atomic contract checks."""
+
+        verdict = EvaluationStatus.FAIL if has_failed_criterion else EvaluationStatus.PASS
+        return cls(
+            verdict=verdict,
+            issues=issues,
+            summary=summary,
+            _contract_failed=has_failed_criterion,
+        )
 
 
 @dataclass(frozen=True, slots=True)

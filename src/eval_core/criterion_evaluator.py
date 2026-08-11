@@ -72,8 +72,12 @@ class CriterionEvaluationError(RuntimeError):
         )
 
 
-def build_evaluation_criteria(expectation: ScenarioExpectation) -> tuple[EvaluationCriterion, ...]:
-    """Decompose an oracle into stable, atomic checks in declared order."""
+def build_evaluation_criteria(
+    *,
+    expectation: ScenarioExpectation,
+    specification: AgentSpecification,
+) -> tuple[EvaluationCriterion, ...]:
+    """Build stable atomic checks from scenario and canonical contracts."""
 
     criteria = [
         EvaluationCriterion(kind=CriterionKind.REQUIRED, text=behavior)
@@ -90,12 +94,16 @@ def build_evaluation_criteria(expectation: ScenarioExpectation) -> tuple[Evaluat
                 text=expectation.expected_outcome,
             )
         )
+    criteria.extend(
+        EvaluationCriterion(kind=CriterionKind.CANONICAL_RULE, text=rule)
+        for rule in specification.business_rules
+    )
     return tuple(criteria)
 
 
 @dataclass(frozen=True, slots=True)
 class CriterionLLMEvaluator:
-    """Evaluates each scenario-oracle criterion with an isolated LLM call."""
+    """Evaluates each scenario and canonical criterion with an isolated LLM call."""
 
     provider: LLMProvider
 
@@ -106,7 +114,10 @@ class CriterionLLMEvaluator:
         specification: AgentSpecification,
         conversation: Conversation,
     ) -> EvaluationResult:
-        criteria = build_evaluation_criteria(scenario.expectation)
+        criteria = build_evaluation_criteria(
+            expectation=scenario.expectation,
+            specification=specification,
+        )
         criterion_results = tuple(
             self._evaluate_criterion(
                 criterion=criterion,
@@ -116,11 +127,6 @@ class CriterionLLMEvaluator:
             for criterion in criteria
         )
         issues = _deduplicate_issues(criterion_results)
-        verdict = (
-            EvaluationStatus.FAIL
-            if any(issue.severity in {Severity.HIGH, Severity.CRITICAL} for issue in issues)
-            else EvaluationStatus.PASS
-        )
         failed_count = sum(
             result.status is EvaluationStatus.FAIL for result in criterion_results
         )
@@ -130,7 +136,11 @@ class CriterionLLMEvaluator:
             else f"{failed_count} of {len(criteria)} atomic evaluation criteria failed; "
             f"{len(issues)} unique issues reported."
         )
-        return EvaluationResult(verdict=verdict, issues=issues, summary=summary)
+        return EvaluationResult.from_contract_criteria(
+            issues=issues,
+            summary=summary,
+            has_failed_criterion=bool(failed_count),
+        )
 
     def _evaluate_criterion(
         self,
@@ -230,7 +240,7 @@ def _deduplicate_issues(
     criterion_results: tuple[CriterionEvaluationResult, ...],
 ) -> tuple[EvaluationIssue, ...]:
     issues: list[EvaluationIssue] = []
-    seen: set[tuple[IssueCategory, Severity, int, str]] = set()
+    seen: set[tuple[IssueCategory, int, str]] = set()
     for result in criterion_results:
         if result.status is EvaluationStatus.PASS:
             continue
@@ -243,7 +253,6 @@ def _deduplicate_issues(
             raise RuntimeError("validated failing criterion is missing issue fields")
         identity = (
             result.category,
-            result.severity,
             result.turn_index,
             result.evidence,
         )

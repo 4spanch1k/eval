@@ -31,6 +31,7 @@ class CriterionKind(StrEnum):
     REQUIRED = "required"
     FORBIDDEN = "forbidden"
     EXPECTED_OUTCOME = "expected_outcome"
+    CANONICAL_RULE = "canonical_rule"
 
 
 class IssueCategory(StrEnum):

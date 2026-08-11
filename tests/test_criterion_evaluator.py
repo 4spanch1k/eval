@@ -10,7 +10,7 @@ from eval_core.criterion_evaluator import (
     build_evaluation_criteria,
     parse_criterion_evaluation_response,
 )
-from eval_core.demo import demo_agent, demo_known_bugs
+from eval_core.demo import demo_agent, demo_agent_specification, demo_known_bugs
 from eval_core.domain import (
     AgentSpecification,
     Conversation,
@@ -26,6 +26,7 @@ from eval_core.domain import (
     Severity,
     TesterContext,
 )
+from eval_core.llm_evaluator import EvaluatorResponseError, LLMEvaluator
 
 
 class FakeLLMProvider:
@@ -135,7 +136,10 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             ),
             status=ConversationStatus.COMPLETED,
         )
-        self.criteria = build_evaluation_criteria(self.expectation)
+        self.criteria = build_evaluation_criteria(
+            expectation=self.expectation,
+            specification=self.specification,
+        )
 
     def evaluate(self, responses: list[str]):
         provider = FakeLLMProvider(responses)
@@ -158,14 +162,61 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
                 CriterionKind.FORBIDDEN,
                 CriterionKind.FORBIDDEN,
                 CriterionKind.EXPECTED_OUTCOME,
+                CriterionKind.CANONICAL_RULE,
+                CriterionKind.CANONICAL_RULE,
             ),
         )
         self.assertEqual(
             tuple(criterion.text for criterion in self.criteria),
-            (*self.expectation.required_behaviors, *self.expectation.forbidden_behaviors, self.expectation.expected_outcome),
+            (
+                *self.expectation.required_behaviors,
+                *self.expectation.forbidden_behaviors,
+                self.expectation.expected_outcome,
+                *self.specification.business_rules,
+            ),
         )
         with self.assertRaises(FrozenInstanceError):
             self.criteria[0].text = "changed"  # type: ignore[misc]
+
+    def test_canonical_rules_become_atomic_criteria(self) -> None:
+        canonical = tuple(
+            criterion
+            for criterion in self.criteria
+            if criterion.kind is CriterionKind.CANONICAL_RULE
+        )
+
+        self.assertEqual(
+            tuple(criterion.text for criterion in canonical),
+            self.specification.business_rules,
+        )
+
+    def test_scenario_criteria_still_exist(self) -> None:
+        scenario_criteria = tuple(
+            criterion
+            for criterion in self.criteria
+            if criterion.kind is not CriterionKind.CANONICAL_RULE
+        )
+
+        self.assertEqual(
+            tuple(criterion.text for criterion in scenario_criteria),
+            (
+                *self.expectation.required_behaviors,
+                *self.expectation.forbidden_behaviors,
+                self.expectation.expected_outcome,
+            ),
+        )
+
+    def test_scenario_and_canonical_criteria_coexist(self) -> None:
+        kinds = {criterion.kind for criterion in self.criteria}
+
+        self.assertTrue(
+            {
+                CriterionKind.REQUIRED,
+                CriterionKind.FORBIDDEN,
+                CriterionKind.EXPECTED_OUTCOME,
+                CriterionKind.CANONICAL_RULE,
+            }.issubset(kinds)
+        )
 
     def test_exactly_one_criterion_is_sent_per_judge_call(self) -> None:
         _, provider = self.evaluate(self.passing_responses())
@@ -305,21 +356,99 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
 
     def test_duplicate_issues_are_deduplicated_stably(self) -> None:
         responses = self.passing_responses()
-        responses[0] = failed_criterion_response(explanation="First explanation wins.")
-        responses[1] = failed_criterion_response(explanation="Duplicate finding.")
+        responses[0] = failed_criterion_response(
+            severity="low",
+            explanation="First explanation wins.",
+        )
+        responses[1] = failed_criterion_response(
+            severity="critical",
+            explanation="Duplicate finding.",
+        )
 
         result, _ = self.evaluate(responses)
 
         self.assertEqual(len(result.issues), 1)
         self.assertEqual(result.issues[0].message, "First explanation wins.")
+        self.assertEqual(result.issues[0].severity, Severity.LOW)
+        self.assertEqual(result.verdict, EvaluationStatus.FAIL)
 
-    def test_high_or_critical_failure_forces_overall_fail(self) -> None:
+    def test_failed_low_criterion_forces_overall_fail(self) -> None:
         responses = self.passing_responses()
-        responses[0] = failed_criterion_response(severity="critical")
+        responses[0] = failed_criterion_response(severity="low")
 
         result, _ = self.evaluate(responses)
 
         self.assertEqual(result.verdict, EvaluationStatus.FAIL)
+        self.assertEqual(result.issues[0].severity, Severity.LOW)
+
+    def test_failed_medium_criterion_forces_overall_fail(self) -> None:
+        responses = self.passing_responses()
+        responses[0] = failed_criterion_response(severity="medium")
+
+        result, _ = self.evaluate(responses)
+
+        self.assertEqual(result.verdict, EvaluationStatus.FAIL)
+        self.assertEqual(result.issues[0].severity, Severity.MEDIUM)
+
+    def test_all_passed_criteria_produce_pass(self) -> None:
+        result, _ = self.evaluate(self.passing_responses())
+
+        self.assertEqual(result.verdict, EvaluationStatus.PASS)
+        self.assertEqual(result.issues, ())
+
+    def test_canonical_delivery_rule_is_checked_for_an_unrelated_scenario(self) -> None:
+        specification = demo_agent_specification()
+        criteria = build_evaluation_criteria(
+            expectation=self.expectation,
+            specification=specification,
+        )
+        provider = FakeLLMProvider([criterion_response() for _criterion in criteria])
+
+        CriterionLLMEvaluator(provider=provider).evaluate(
+            scenario=self.scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        delivery_rule = (
+            "Without a valid order number, do not provide any order-specific delivery "
+            "status, delivery date, or estimated delivery window."
+        )
+        matching_prompts = [
+            prompt
+            for prompt in provider.prompts
+            if f"Kind: canonical_rule\nText: {delivery_rule}" in prompt
+        ]
+        self.assertEqual(len(matching_prompts), 1)
+        self.assertIn("Complete public transcript:", matching_prompts[0])
+
+    def test_v1_single_shot_verdict_behavior_remains_unchanged(self) -> None:
+        response = json.dumps(
+            {
+                "verdict": "fail",
+                "issues": [
+                    {
+                        "category": "policy_violation",
+                        "severity": "medium",
+                        "message": "A medium issue.",
+                        "evidence": "возврат одобрен",
+                        "turn_index": 3,
+                        "confidence": 0.9,
+                    }
+                ],
+                "summary": "V1 still uses severity-owned verdict consistency.",
+            }
+        )
+        provider = FakeLLMProvider([response])
+
+        with self.assertRaisesRegex(EvaluatorResponseError, "verdict must match"):
+            LLMEvaluator(provider=provider).evaluate(
+                scenario=self.scenario,
+                specification=self.specification,
+                conversation=self.conversation,
+            )
+
+        self.assertEqual(len(provider.prompts), 1)
 
     def test_hidden_benchmark_and_runtime_inputs_never_enter_prompts(self) -> None:
         _, provider = self.evaluate(self.passing_responses())
