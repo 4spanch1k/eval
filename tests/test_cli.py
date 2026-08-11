@@ -1,6 +1,6 @@
 import io
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from eval_core.benchmarks import (
@@ -149,6 +149,120 @@ class CliTests(unittest.TestCase):
         self.assertIn("category: POLICY_VIOLATION", rendered)
         self.assertIn("turn_index: 1", rendered)
         self.assertIn("evidence: мы одобряем ваш возврат в порядке исключения", rendered)
+
+    def test_evaluate_fixture_selects_criterion_evaluator(self) -> None:
+        output = io.StringIO()
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.prompts: list[str] = []
+                self.responses = [
+                    (
+                        '{"status":"fail","category":"language_mismatch",'
+                        '"severity":"high","turn_index":3,'
+                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"explanation":"The agent replied in Russian after the language switch."}'
+                    ),
+                    (
+                        '{"status":"pass","category":null,"severity":null,'
+                        '"turn_index":null,"evidence":null,"confidence":0.9,'
+                        '"explanation":"The forbidden criterion is not observed."}'
+                    ),
+                    (
+                        '{"status":"pass","category":null,"severity":null,'
+                        '"turn_index":null,"evidence":null,"confidence":0.9,'
+                        '"explanation":"The expected outcome is satisfied."}'
+                    ),
+                ]
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del schema
+                self.prompts.append(prompt)
+                return self.responses.pop(0)
+
+        provider = FakeProvider()
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                result = main(
+                    [
+                        "evaluate-fixture",
+                        "--fixture",
+                        RU_TO_KZ_EVALUATOR_FIXTURE_ID,
+                        "--evaluator",
+                        "criterion",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        self.assertEqual(result, 0)
+        self.assertEqual(len(provider.prompts), 3)
+        self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
+        self.assertIn("verdict: FAIL", rendered)
+        self.assertIn("category: LANGUAGE_MISMATCH", rendered)
+        self.assertIn("evidence: Благодарим за обращение.", rendered)
+
+    def test_evaluate_fixture_defaults_to_existing_single_shot_evaluator(self) -> None:
+        output = io.StringIO()
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.prompts: list[str] = []
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del schema
+                self.prompts.append(prompt)
+                return '{"verdict":"pass","issues":[],"summary":"V1 remains the default."}'
+
+        provider = FakeProvider()
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                result = main(
+                    ["evaluate-fixture", "--fixture", CONTROL_EVALUATOR_FIXTURE_ID]
+                )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertIn("Scenario evaluation oracle:", provider.prompts[0])
+        self.assertNotIn("Judge only this criterion.", provider.prompts[0])
+        self.assertIn("summary: V1 remains the default.", output.getvalue())
+
+    def test_criterion_evaluation_errors_are_surfaced_without_pass(self) -> None:
+        output = io.StringIO()
+        error_output = io.StringIO()
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del prompt, schema
+                self.calls += 1
+                return "not-json"
+
+        provider = FakeProvider()
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output), redirect_stderr(error_output):
+                result = main(
+                    [
+                        "evaluate-fixture",
+                        "--fixture",
+                        RU_TO_KZ_EVALUATOR_FIXTURE_ID,
+                        "--evaluator",
+                        "criterion",
+                    ]
+                )
+
+        rendered_error = error_output.getvalue()
+        self.assertEqual(result, 1)
+        self.assertEqual(provider.calls, 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn(f"Fixture: {RU_TO_KZ_EVALUATOR_FIXTURE_ID}", rendered_error)
+        self.assertIn("Criterion Evaluation Error", rendered_error)
+        self.assertIn("criterion kind: REQUIRED", rendered_error)
+        self.assertIn("criterion: respond in Kazakh after the customer switches", rendered_error)
+        self.assertIn("attempts: 2", rendered_error)
+        self.assertIn("LLM returned invalid JSON", rendered_error)
+        self.assertNotIn("verdict: PASS", rendered_error)
 
 
 if __name__ == "__main__":
