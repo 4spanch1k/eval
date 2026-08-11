@@ -2,7 +2,7 @@ import unittest
 
 from eval_core.demo import DeterministicDummyAgentAdapter, DeterministicSyntheticTester, demo_agent, demo_scenario
 from eval_core.domain import (
-    Agent,
+    AgentImplementationConfig,
     Conversation,
     ConversationEndReason,
     ConversationStatus,
@@ -21,7 +21,7 @@ class EndlessTester:
 
 
 class EndlessAgent:
-    def respond(self, *, agent: Agent, conversation: Conversation) -> GeneratedTurn:
+    def respond(self, *, agent: AgentImplementationConfig, conversation: Conversation) -> GeneratedTurn:
         return GeneratedTurn(speaker=MessageSpeaker.AGENT, content="Continue")
 
 
@@ -31,7 +31,7 @@ class EarlyEndingTester:
 
 
 class InvalidAgentSpeaker:
-    def respond(self, *, agent: Agent, conversation: Conversation) -> GeneratedTurn:
+    def respond(self, *, agent: AgentImplementationConfig, conversation: Conversation) -> GeneratedTurn:
         return GeneratedTurn(speaker=MessageSpeaker.USER, content="This should be an agent message")
 
 

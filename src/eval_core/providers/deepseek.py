@@ -29,7 +29,7 @@ class DeepSeekProvider:
     def from_environment(cls) -> DeepSeekProvider:
         api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         if not api_key:
-            raise LLMConfigurationError("DEEPSEEK_API_KEY is not set. Export it before running run-llm-demo.")
+            raise LLMConfigurationError("DEEPSEEK_API_KEY is not set. Export it before running an LLM demo.")
         base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip().rstrip("/")
         if not base_url:
             raise LLMConfigurationError("DEEPSEEK_BASE_URL must not be empty.")

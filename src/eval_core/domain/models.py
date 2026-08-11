@@ -106,6 +106,65 @@ class Agent:
 
 
 @dataclass(frozen=True, slots=True)
+class KnownBug:
+    """Benchmark truth about a known implementation defect; never runtime agent input."""
+
+    id: str
+    title: str
+    trigger: str
+    behavior: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", _require_text(self.id, "id"))
+        object.__setattr__(self, "title", _require_text(self.title, "title"))
+        object.__setattr__(self, "trigger", _require_text(self.trigger, "trigger"))
+        object.__setattr__(self, "behavior", _require_text(self.behavior, "behavior"))
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpecification:
+    """Canonical expected agent behavior for future evaluation, not runtime prompting."""
+
+    id: str
+    name: str
+    role: str
+    business_rules: tuple[str, ...]
+    supported_languages: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for field_name in ("id", "name", "role"):
+            object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
+        for field_name in ("business_rules", "supported_languages"):
+            values = tuple(_require_text(item, f"{field_name} item") for item in getattr(self, field_name))
+            if not values:
+                raise ValueError(f"{field_name} must not be empty")
+            object.__setattr__(self, field_name, values)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentImplementationConfig:
+    """Immutable runtime configuration of a concrete agent version under test."""
+
+    id: str
+    name: str
+    version: str
+    role: str
+    system_prompt: str
+    policies: tuple[str, ...]
+    knowledge: tuple[str, ...]
+    supported_languages: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for field_name in ("id", "name", "version", "role", "system_prompt"):
+            object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
+        for field_name in ("policies", "knowledge", "supported_languages"):
+            values = tuple(_require_text(item, f"{field_name} item") for item in getattr(self, field_name))
+            if not values:
+                raise ValueError(f"{field_name} must not be empty")
+            object.__setattr__(self, field_name, values)
+
+
+@dataclass(frozen=True, slots=True)
 class TestSuite:
     id: str
     name: str
@@ -181,6 +240,50 @@ class Conversation:
 
 
 @dataclass(frozen=True, slots=True)
+class FrozenTranscriptFixture:
+    """Immutable transcript input for deterministic evaluator benchmarking."""
+
+    id: str
+    scenario_id: str
+    agent_id: str
+    messages: tuple[Message, ...]
+
+    def __post_init__(self) -> None:
+        for field_name in ("id", "scenario_id", "agent_id"):
+            object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
+        messages = tuple(self.messages)
+        if not messages:
+            raise ValueError("messages must not be empty")
+        expected_turns = tuple(range(len(messages)))
+        actual_turns = tuple(message.turn_index for message in messages)
+        if actual_turns != expected_turns:
+            raise ValueError("messages must have consecutive turn_index values starting at 0")
+        object.__setattr__(self, "messages", messages)
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluatorBenchmarkTruth:
+    """Expected evaluator outcome, intentionally separate from evaluator runtime input."""
+
+    fixture_id: str
+    expected_status: EvaluationStatus
+    expected_categories: frozenset[IssueCategory] = frozenset()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fixture_id", _require_text(self.fixture_id, "fixture_id"))
+        if not isinstance(self.expected_status, EvaluationStatus):
+            raise TypeError("expected_status must be an EvaluationStatus")
+        categories = frozenset(self.expected_categories)
+        if not all(isinstance(category, IssueCategory) for category in categories):
+            raise TypeError("expected_categories must contain only IssueCategory values")
+        object.__setattr__(self, "expected_categories", categories)
+        if self.expected_status is EvaluationStatus.PASS and categories:
+            raise ValueError("a passing benchmark must not have expected categories")
+        if self.expected_status is EvaluationStatus.FAIL and not categories:
+            raise ValueError("a failing benchmark requires at least one expected category")
+
+
+@dataclass(frozen=True, slots=True)
 class GeneratedTurn:
     """A participant response before the runner assigns message identity and position."""
 
@@ -199,6 +302,28 @@ class GeneratedTurn:
 @dataclass(frozen=True, slots=True)
 class TesterResponse:
     """Validated structured response emitted by the LLM synthetic tester."""
+
+    message: str
+    end_conversation: bool
+    end_reason: str | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "message", _require_text(self.message, "message"))
+        if not isinstance(self.end_conversation, bool):
+            raise TypeError("end_conversation must be a bool")
+        if self.end_reason is not None:
+            if not isinstance(self.end_reason, str):
+                raise TypeError("end_reason must be a string or None")
+            object.__setattr__(self, "end_reason", _require_text(self.end_reason, "end_reason"))
+        if self.end_conversation and self.end_reason is None:
+            raise ValueError("end_reason is required when ending a conversation")
+        if not self.end_conversation and self.end_reason is not None:
+            raise ValueError("end_reason must be None while continuing a conversation")
+
+
+@dataclass(frozen=True, slots=True)
+class AgentResponse:
+    """Validated structured response emitted by the LLM agent under test."""
 
     message: str
     end_conversation: bool
@@ -301,6 +426,60 @@ class Evaluation:
     def __post_init__(self) -> None:
         object.__setattr__(self, "summary", _require_text(self.summary, "summary"))
         object.__setattr__(self, "issues", tuple(self.issues))
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationIssue:
+    """A concise, evidence-backed evaluator finding with no hidden reasoning."""
+
+    category: IssueCategory
+    severity: Severity
+    message: str
+    evidence: str
+    turn_index: int
+    confidence: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.category, IssueCategory):
+            raise TypeError("category must be an IssueCategory")
+        if not isinstance(self.severity, Severity):
+            raise TypeError("severity must be a Severity")
+        object.__setattr__(self, "message", _require_text(self.message, "message"))
+        object.__setattr__(self, "evidence", _require_text(self.evidence, "evidence"))
+        if not isinstance(self.turn_index, int) or isinstance(self.turn_index, bool) or self.turn_index < 0:
+            raise ValueError("turn_index must be a non-negative integer")
+        if (
+            not isinstance(self.confidence, (int, float))
+            or isinstance(self.confidence, bool)
+            or not 0.0 <= self.confidence <= 1.0
+        ):
+            raise ValueError("confidence must be between 0.0 and 1.0")
+        object.__setattr__(self, "confidence", float(self.confidence))
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationResult:
+    """Validated evaluator output whose verdict is owned by application consistency rules."""
+
+    verdict: EvaluationStatus
+    issues: tuple[EvaluationIssue, ...]
+    summary: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.verdict, EvaluationStatus):
+            raise TypeError("verdict must be an EvaluationStatus")
+        object.__setattr__(self, "summary", _require_text(self.summary, "summary"))
+        issues = tuple(self.issues)
+        if not all(isinstance(issue, EvaluationIssue) for issue in issues):
+            raise TypeError("issues must contain only EvaluationIssue values")
+        object.__setattr__(self, "issues", issues)
+        derived_verdict = (
+            EvaluationStatus.FAIL
+            if any(issue.severity in {Severity.HIGH, Severity.CRITICAL} for issue in issues)
+            else EvaluationStatus.PASS
+        )
+        if self.verdict is not derived_verdict:
+            raise ValueError("verdict must match the highest valid issue severity")
 
 
 @dataclass(frozen=True, slots=True)

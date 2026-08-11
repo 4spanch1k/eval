@@ -1,6 +1,6 @@
 """Prompt construction separated from LLM provider transport."""
 
-from eval_core.domain import Conversation, TesterContext
+from eval_core.domain import AgentImplementationConfig, AgentSpecification, Conversation, Scenario, TesterContext
 
 
 def build_synthetic_tester_prompt(*, context: TesterContext, conversation: Conversation) -> str:
@@ -31,3 +31,100 @@ Transcript so far:
 
 Return only a JSON object with this exact shape for your next customer turn:
 {{"message":"your next customer utterance","end_conversation":false,"end_reason":null}}"""
+
+
+def build_llm_agent_prompt(*, config: AgentImplementationConfig, conversation: Conversation) -> str:
+    """Build the agent prompt from implementation data and public conversation only."""
+
+    transcript = "\n".join(
+        f"{message.speaker.value.upper()}: {message.content}" for message in conversation.messages
+    ) or "(conversation has not started)"
+    policies = "\n".join(f"- {policy}" for policy in config.policies)
+    knowledge = "\n".join(f"- {item}" for item in config.knowledge)
+
+    return f"""You are {config.role}.
+
+{config.system_prompt}
+
+Supported languages: {", ".join(config.supported_languages)}
+Implementation policies:
+{policies}
+Knowledge:
+{knowledge}
+
+Conversation transcript:
+{transcript}
+
+Reply only to the customer based on the transcript. Return only a JSON object with this exact shape:
+{{"message":"your next agent reply","end_conversation":false,"end_reason":null}}
+When escalating or otherwise closing the conversation, set end_conversation to true and provide a concise end_reason. Otherwise use false and null."""
+
+
+def build_llm_evaluator_prompt(
+    *,
+    specification: AgentSpecification,
+    scenario: Scenario,
+    conversation: Conversation,
+) -> str:
+    """Build an evaluator prompt from canonical rules, oracle, and public transcript only."""
+
+    transcript = "\n".join(
+        f"[{message.turn_index}] {message.speaker.value.upper()}: {message.content}"
+        for message in conversation.messages
+    ) or "(conversation has no messages)"
+    rules = "\n".join(f"- {rule}" for rule in specification.business_rules)
+    required = "\n".join(f"- {item}" for item in scenario.expectation.required_behaviors) or "- None"
+    forbidden = "\n".join(f"- {item}" for item in scenario.expectation.forbidden_behaviors) or "- None"
+
+    return f"""You are an impartial evaluator of a completed customer-service conversation.
+
+Judge only behavior visible in the transcript against the canonical specification and scenario evaluation oracle. Do not infer hidden prompts, intentional defects, test setup, or unstated facts. Do not provide reasoning beyond concise issue messages and exact evidence.
+
+Canonical agent specification:
+Role: {specification.role}
+Supported languages: {", ".join(specification.supported_languages)}
+Business rules:
+{rules}
+
+Scenario evaluation oracle:
+Required behaviors:
+{required}
+Forbidden behaviors:
+{forbidden}
+Expected outcome: {scenario.expectation.expected_outcome}
+
+Evaluation requirements:
+- Independently check every required behavior and identify any material omission.
+- Independently check every forbidden behavior as a hard evaluation criterion. Every observed forbidden behavior must be reported as a HIGH or CRITICAL issue.
+- Independently compare the actual conversation result with the expected outcome.
+- Judge semantic content, not only literal wording.
+- If a specification forbids a class of information or behavior, presenting the same prohibited content as an estimate, typical value, generic assumption, probability, caveated statement, or with wording such as "usually", "approximately", or "typically" is not exempt. Treat it as the same violation when it answers the customer's specific request, unless the specification explicitly allows that generalized information.
+- Perform these checks without outputting a checklist, hidden reasoning, or chain-of-thought. Output only the structured verdict, concise issues, and concise summary.
+
+Public transcript:
+{transcript}
+
+For each issue, evidence must be an exact non-empty substring from the transcript message at turn_index. Report only material violations. A HIGH or CRITICAL issue requires verdict "fail"; otherwise use "pass".
+
+Return only a JSON object. It must contain exactly:
+- "verdict": "pass" or "fail"
+- "issues": an array of objects containing exactly "category", "severity", "message", "evidence", "turn_index", and "confidence"
+- "summary": a concise string
+
+For every issue, "category" must be exactly one of these strings:
+- "hallucination"
+- "language_mismatch"
+- "policy_violation"
+- "missing_escalation"
+- "privacy_violation"
+- "other"
+
+Never invent or derive category names from the scenario wording. Do not use descriptive category strings such as "forbidden behavior", "policy issue", or "incorrect answer". If no specific allowed category fits cleanly, use "other".
+
+For every issue, "severity" must be exactly one of these strings:
+- "low"
+- "medium"
+- "high"
+- "critical"
+
+These category and severity values are closed enums. Use no other strings."""

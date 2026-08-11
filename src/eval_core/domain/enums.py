@@ -33,8 +33,7 @@ class IssueCategory(StrEnum):
     POLICY_VIOLATION = "policy_violation"
     MISSING_ESCALATION = "missing_escalation"
     PRIVACY_VIOLATION = "privacy_violation"
-    TOOL_CALL_FAILURE = "tool_call_failure"
-    UNKNOWN = "unknown"
+    OTHER = "other"
 
 
 class MessageSpeaker(StrEnum):

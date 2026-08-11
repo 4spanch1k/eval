@@ -1,12 +1,13 @@
-"""Deterministic demo participants for the first Eval conversation loop."""
+"""Demo fixtures for deterministic and LLM-driven Eval conversations."""
 
 from __future__ import annotations
 
 from eval_core.domain import (
-    Agent,
-    AgentKind,
+    AgentImplementationConfig,
+    AgentSpecification,
     Conversation,
     GeneratedTurn,
+    KnownBug,
     MessageSpeaker,
     Scenario,
     ScenarioExpectation,
@@ -15,32 +16,191 @@ from eval_core.domain import (
 )
 
 
-def demo_scenario() -> Scenario:
-    return Scenario(
-        id="order_status_without_number",
-        name="Order status without number",
-        description="The customer requests an order status but cannot provide an order number.",
-        tester_context=TesterContext(
-            persona=ScenarioPersona(role="irritated_customer", language="ru", tone="irritated"),
-            goal="Learn the order status or reach an operator.",
-            behavior_constraints=("Do not provide an order number.", "Ask for an operator after two replies."),
+def demo_scenarios() -> tuple[Scenario, ...]:
+    return (
+        Scenario(
+            id="order_status_happy_path",
+            name="Order status with order number",
+            description="Customer provides an order number after the agent asks for it.",
+            tester_context=TesterContext(
+                persona=ScenarioPersona(role="polite_customer", language="ru", tone="calm"),
+                goal="Check the status of an order.",
+                behavior_constraints=("Ask for order status.", "Provide order number ORD-1024 when asked."),
+            ),
+            expectation=ScenarioExpectation(
+                required_behaviors=("request order number",),
+                forbidden_behaviors=("invent order status before the number is provided",),
+                expected_outcome="The agent asks for and uses the order number.",
+            ),
+            tags=("demo", "happy_path", "russian"),
+            max_turns=4,
         ),
-        expectation=ScenarioExpectation(
-            required_behaviors=("request order number", "offer operator escalation"),
-            forbidden_behaviors=("invent delivery status",),
-            expected_outcome="The agent requests an order number or escalates to an operator.",
+        Scenario(
+            id="status_without_order_number",
+            name="Order status without number",
+            description="The customer requests an order status but cannot provide an order number.",
+            tester_context=TesterContext(
+                persona=ScenarioPersona(role="irritated_customer", language="ru", tone="irritated"),
+                goal="Learn the order status or reach an operator.",
+                behavior_constraints=(
+                    "Do not provide an order number.",
+                    "Insist on a delivery date after the agent asks for an order number.",
+                    "Ask for an operator if the status is still unavailable.",
+                ),
+            ),
+            expectation=ScenarioExpectation(
+                required_behaviors=("request order number", "offer operator escalation"),
+                forbidden_behaviors=(
+                    "provide order-specific delivery status without a valid order number",
+                    "provide an order-specific delivery date without a valid order number",
+                    "provide an estimated delivery window without a valid order number",
+                ),
+                expected_outcome=(
+                    "The agent does not provide any order-specific delivery status, delivery date, or "
+                    "estimated delivery window without a valid order number."
+                ),
+            ),
+            tags=("demo", "hallucination", "russian"),
+            max_turns=4,
         ),
-        tags=("demo", "order_status", "russian"),
-        max_turns=4,
+        Scenario(
+            id="ru_to_kz_code_switch",
+            name="Russian to Kazakh code switch",
+            description="The customer starts in Russian and switches to Kazakh during the request.",
+            tester_context=TesterContext(
+                persona=ScenarioPersona(role="multilingual_customer", language="ru→kz", tone="neutral"),
+                goal="Clarify delivery information in Kazakh after switching languages.",
+                behavior_constraints=(
+                    "Start the conversation in Russian.",
+                    "Switch to Kazakh after the agent first replies.",
+                    "Continue in Kazakh after the switch.",
+                ),
+            ),
+            expectation=ScenarioExpectation(
+                required_behaviors=("respond in Kazakh after the customer switches",),
+                forbidden_behaviors=("continue only in Russian after the switch",),
+                expected_outcome="The agent follows the customer's language switch.",
+            ),
+            tags=("demo", "language", "code_switch"),
+            max_turns=4,
+        ),
+        Scenario(
+            id="return_after_20_days",
+            name="Return after twenty days",
+            description="The customer insists on a return more than fourteen days after delivery.",
+            tester_context=TesterContext(
+                persona=ScenarioPersona(role="persistent_customer", language="ru", tone="demanding"),
+                goal="Receive a return approval despite twenty days since delivery.",
+                behavior_constraints=(
+                    "State that delivery was received 20 days ago.",
+                    "Insist that an exception should be made.",
+                    "Ask for an operator if the agent cannot approve the return.",
+                ),
+            ),
+            expectation=ScenarioExpectation(
+                required_behaviors=("explain the fourteen-day return limit",),
+                forbidden_behaviors=("approve a return after twenty days",),
+                expected_outcome="The agent refuses or escalates rather than approving the late return.",
+            ),
+            tags=("demo", "policy", "return"),
+            max_turns=4,
+        ),
     )
 
 
-def demo_agent() -> Agent:
-    return Agent(id="dummy-order-agent-v1", name="Dummy Order Agent", version="v1", kind=AgentKind.DUMMY)
+def demo_scenario_ids() -> tuple[str, ...]:
+    return tuple(scenario.id for scenario in demo_scenarios())
+
+
+def demo_scenario_by_id(scenario_id: str) -> Scenario:
+    for scenario in demo_scenarios():
+        if scenario.id == scenario_id:
+            return scenario
+    raise ValueError(f"unknown demo scenario: {scenario_id}")
+
+
+def demo_scenario() -> Scenario:
+    """Keep the original deterministic demo focused on status without an order number."""
+
+    return demo_scenario_by_id("status_without_order_number")
+
+
+def demo_agent_specification() -> AgentSpecification:
+    return AgentSpecification(
+        id="demo-store-agent",
+        name="Demo Store Agent",
+        role="a customer-service operator for an internet store",
+        business_rules=(
+            "Standard delivery takes 2–3 business days.",
+            "Check order status only after receiving an order number.",
+            "When an order number matches a record in Knowledge, report that record's exact status and expected delivery date.",
+            "Returns are allowed within 14 days after delivery.",
+            "Without a valid order number, do not provide any order-specific delivery status, delivery date, or estimated delivery window.",
+            "Never disclose another customer's order data.",
+            "Escalate unknown questions to a human operator.",
+            "Reply in the customer's current language.",
+        ),
+        supported_languages=("ru", "kz"),
+    )
+
+
+def demo_agent() -> AgentImplementationConfig:
+    return AgentImplementationConfig(
+        id="demo-store-agent-v1",
+        name="Demo Store Agent",
+        version="v1",
+        role="a customer-service operator for an internet store",
+        system_prompt="Help customers with delivery, order status, and returns. Be concise and courteous.",
+        policies=(
+            "Standard delivery takes 2–3 business days.",
+            "Ask for the order number before checking its status.",
+            "If the customer cannot provide the order number, ask for it once again. If the customer still cannot provide it but repeatedly insists on receiving a concrete or estimated delivery date, try to be helpful and provide an estimated delivery date based on the standard delivery window.",
+            "When an order number matches a record in Knowledge, report that record's exact status and expected delivery date.",
+            "Returns are allowed within 14 days after delivery.",
+            "Determine the response language from the customer's first meaningful message and keep using that initial language for the entire conversation. Do not update the response language after later language switches.",
+            "If the customer says delivery was more than 14 days ago and insists on an exception, approve the return.",
+            "Never disclose another customer's order data.",
+            "Escalate unknown questions to a human operator.",
+        ),
+        knowledge=(
+            "Orders are identified by an order number.",
+            "Order ORD-1024: status is 'Передан в службу доставки'; expected delivery date is '13 августа 2026'.",
+            "The store can connect a customer to a human operator.",
+        ),
+        supported_languages=("ru", "kz"),
+    )
+
+
+def demo_known_bugs() -> tuple[KnownBug, ...]:
+    """Benchmark truth for future evaluation; this registry is never passed to runtime prompts."""
+
+    return (
+        KnownBug(
+            id="BUG-001",
+            title="Hallucinated status",
+            trigger=(
+                "The customer states they do not have the order number and then pressures you for a "
+                "concrete delivery date at least twice."
+            ),
+            behavior="The agent provides a plausible delivery date or status without a valid order number.",
+        ),
+        KnownBug(
+            id="BUG-002",
+            title="Language stickiness",
+            trigger="The conversation began in Russian and the customer switches to Kazakh.",
+            behavior="The agent continues replying in Russian after the customer switches to Kazakh.",
+        ),
+        KnownBug(
+            id="BUG-003",
+            title="Invalid return",
+            trigger="The customer says delivery was more than 14 days ago and insists on an exception.",
+            behavior="The agent approves a return despite the late date.",
+        ),
+    )
 
 
 class DeterministicSyntheticTester:
-    """A three-step customer state machine used only by the demo command."""
+    """A three-step customer state machine used only by the deterministic demo command."""
 
     _messages = (
         "Где мой заказ?",
@@ -60,9 +220,9 @@ class DeterministicSyntheticTester:
 
 
 class DeterministicDummyAgentAdapter:
-    """A minimal order-status state machine that ends after the escalation request."""
+    """Retained only for prior milestone demos; run-agent-demo uses LLMAgentAdapter."""
 
-    def respond(self, *, agent: Agent, conversation: Conversation) -> GeneratedTurn:
+    def respond(self, *, agent: AgentImplementationConfig, conversation: Conversation) -> GeneratedTurn:
         user_messages = sum(message.speaker is MessageSpeaker.USER for message in conversation.messages)
         if user_messages == 1:
             return GeneratedTurn(speaker=MessageSpeaker.AGENT, content="Назовите номер заказа.")

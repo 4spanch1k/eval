@@ -14,8 +14,6 @@ from eval_core.domain import (
     GeneratedTurn,
     Message,
     MessageSpeaker,
-    Scenario,
-    TesterContext,
 )
 from eval_core.llm_tester import LLMResponseError, LLMSyntheticTester, TESTER_RESPONSE_SCHEMA, parse_tester_response
 from eval_core.runner import ConversationRunner

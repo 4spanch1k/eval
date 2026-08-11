@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from eval_core.domain import (
-    Agent,
+    AgentImplementationConfig,
     Conversation,
     ConversationEndReason,
     ConversationResult,
@@ -25,7 +25,13 @@ class ConversationRunner:
     tester: SyntheticTester
     agent_adapter: AgentAdapter
 
-    def run(self, *, scenario: Scenario, agent: Agent, conversation_id: str | None = None) -> ConversationResult:
+    def run(
+        self,
+        *,
+        scenario: Scenario,
+        agent: AgentImplementationConfig,
+        conversation_id: str | None = None,
+    ) -> ConversationResult:
         conversation = Conversation(
             id=conversation_id or f"conversation:{scenario.id}",
             scenario_id=scenario.id,

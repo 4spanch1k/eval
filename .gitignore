@@ -2,3 +2,5 @@ __pycache__/
 *.py[cod]
 .env
 .venv/
+voice_ai_mvp_seed_calls/
+.secrets/

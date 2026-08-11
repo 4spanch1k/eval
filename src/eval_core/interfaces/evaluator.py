@@ -1,17 +1,17 @@
 from typing import Protocol, runtime_checkable
 
-from eval_core.domain.models import Agent, Conversation, Evaluation, Scenario
+from eval_core.domain.models import AgentSpecification, Conversation, EvaluationResult, Scenario
 
 
 @runtime_checkable
 class Evaluator(Protocol):
-    """Evaluates a completed conversation against its scenario and agent metadata."""
+    """Future port for evaluating a transcript against scenario and canonical specification."""
 
     def evaluate(
         self,
         *,
         scenario: Scenario,
-        agent: Agent,
+        specification: AgentSpecification,
         conversation: Conversation,
-    ) -> Evaluation:
+    ) -> EvaluationResult:
         """Return a machine-readable evaluation without mutating the conversation."""
