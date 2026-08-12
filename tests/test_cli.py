@@ -191,8 +191,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(provider.prompts), 11)
         self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
         self.assertIn("verdict: FAIL", rendered)
+        self.assertIn("completeness: COMPLETE", rendered)
         self.assertIn("category: LANGUAGE_MISMATCH", rendered)
         self.assertIn("evidence: Благодарим за обращение.", rendered)
+        self.assertIn("Criterion errors:\nnone", rendered)
 
     def test_evaluate_fixture_defaults_to_existing_single_shot_evaluator(self) -> None:
         output = io.StringIO()
@@ -219,7 +221,7 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("Judge only this criterion.", provider.prompts[0])
         self.assertIn("summary: V1 remains the default.", output.getvalue())
 
-    def test_criterion_evaluation_errors_are_surfaced_without_pass(self) -> None:
+    def test_criterion_evaluation_errors_produce_inconclusive_not_pass(self) -> None:
         output = io.StringIO()
         error_output = io.StringIO()
 
@@ -230,7 +232,13 @@ class CliTests(unittest.TestCase):
             def generate_structured(self, *, prompt: str, schema: object) -> str:
                 del prompt, schema
                 self.calls += 1
-                return "not-json"
+                if self.calls <= 2:
+                    return "not-json"
+                return (
+                    '{"status":"pass","category":null,"severity":null,'
+                    '"turn_index":null,"evidence":null,"confidence":0.9,'
+                    '"explanation":"The atomic criterion is satisfied."}'
+                )
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
@@ -245,17 +253,66 @@ class CliTests(unittest.TestCase):
                     ]
                 )
 
-        rendered_error = error_output.getvalue()
+        rendered = output.getvalue()
         self.assertEqual(result, 1)
-        self.assertEqual(provider.calls, 2)
-        self.assertEqual(output.getvalue(), "")
-        self.assertIn(f"Fixture: {RU_TO_KZ_EVALUATOR_FIXTURE_ID}", rendered_error)
-        self.assertIn("Criterion Evaluation Error", rendered_error)
-        self.assertIn("criterion kind: REQUIRED", rendered_error)
-        self.assertIn("criterion: respond in Kazakh after the customer switches", rendered_error)
-        self.assertIn("attempts: 2", rendered_error)
-        self.assertIn("LLM returned invalid JSON", rendered_error)
-        self.assertNotIn("verdict: PASS", rendered_error)
+        self.assertEqual(provider.calls, 12)
+        self.assertEqual(error_output.getvalue(), "")
+        self.assertIn(f"Fixture: {RU_TO_KZ_EVALUATOR_FIXTURE_ID}", rendered)
+        self.assertIn("verdict: INCONCLUSIVE", rendered)
+        self.assertIn("completeness: INCOMPLETE", rendered)
+        self.assertIn("Issues: none", rendered)
+        self.assertIn("Criterion errors:", rendered)
+        self.assertIn("criterion kind: REQUIRED", rendered)
+        self.assertIn("criterion: respond in Kazakh after the customer switches", rendered)
+        self.assertIn("attempts: 2", rendered)
+        self.assertIn("LLM returned invalid JSON", rendered)
+        self.assertNotIn("verdict: PASS", rendered)
+
+    def test_criterion_cli_preserves_fail_when_another_criterion_errors(self) -> None:
+        output = io.StringIO()
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del prompt, schema
+                self.calls += 1
+                if self.calls == 1:
+                    return (
+                        '{"status":"fail","category":"language_mismatch",'
+                        '"severity":"medium","turn_index":3,'
+                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"explanation":"The agent replied in Russian after the language switch."}'
+                    )
+                if self.calls in {2, 3}:
+                    return "not-json"
+                return (
+                    '{"status":"pass","category":null,"severity":null,'
+                    '"turn_index":null,"evidence":null,"confidence":0.9,'
+                    '"explanation":"The atomic criterion is satisfied."}'
+                )
+
+        provider = FakeProvider()
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                result = main(
+                    [
+                        "evaluate-fixture",
+                        "--fixture",
+                        RU_TO_KZ_EVALUATOR_FIXTURE_ID,
+                        "--evaluator",
+                        "criterion",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        self.assertEqual(result, 1)
+        self.assertIn("verdict: FAIL", rendered)
+        self.assertIn("completeness: INCOMPLETE", rendered)
+        self.assertIn("category: LANGUAGE_MISMATCH", rendered)
+        self.assertIn("Criterion errors:", rendered)
+        self.assertNotIn("verdict: PASS", rendered)
 
 
 if __name__ == "__main__":

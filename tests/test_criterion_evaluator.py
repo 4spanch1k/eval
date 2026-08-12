@@ -150,6 +150,22 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         )
         return result, provider
 
+    def evaluate_run(self, responses: list[str]):
+        provider = FakeLLMProvider(responses)
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=self.scenario,
+            specification=self.specification,
+            conversation=self.conversation,
+        )
+        return run, provider
+
+    def run_responses(self, overrides: dict[int, list[str]] | None = None) -> list[str]:
+        responses: list[str] = []
+        overrides = overrides or {}
+        for index, _criterion in enumerate(self.criteria):
+            responses.extend(overrides.get(index, [criterion_response()]))
+        return responses
+
     def passing_responses(self) -> list[str]:
         return [criterion_response() for _criterion in self.criteria]
 
@@ -391,10 +407,113 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(result.issues[0].severity, Severity.MEDIUM)
 
     def test_all_passed_criteria_produce_pass(self) -> None:
-        result, _ = self.evaluate(self.passing_responses())
+        run, _ = self.evaluate_run(self.run_responses())
 
-        self.assertEqual(result.verdict, EvaluationStatus.PASS)
-        self.assertEqual(result.issues, ())
+        self.assertTrue(run.complete)
+        self.assertEqual(run.criterion_errors, ())
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
+        self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
+
+    def test_valid_fail_without_errors_is_complete(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses({0: [failed_criterion_response(severity="low")]})
+        )
+
+        self.assertTrue(run.complete)
+        self.assertEqual(run.criterion_errors, ())
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+
+    def test_valid_fail_and_unrelated_error_preserve_incomplete_fail(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [failed_criterion_response(category="language_mismatch")],
+                    1: ["not-json", "still-not-json"],
+                }
+            )
+        )
+
+        self.assertFalse(run.complete)
+        self.assertEqual(len(run.criterion_errors), 1)
+        self.assertEqual(run.criterion_errors[0].criterion, self.criteria[1])
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+        self.assertEqual(
+            {issue.category for issue in run.evaluation_result.issues},  # type: ignore[union-attr]
+            {IssueCategory.LANGUAGE_MISMATCH},
+        )
+
+    def test_multiple_valid_issues_survive_a_criterion_error(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [failed_criterion_response(category="language_mismatch")],
+                    1: ["not-json", "still-not-json"],
+                    2: [failed_criterion_response(category="policy_violation")],
+                }
+            )
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(
+            {issue.category for issue in run.evaluation_result.issues},  # type: ignore[union-attr]
+            {IssueCategory.LANGUAGE_MISMATCH, IssueCategory.POLICY_VIOLATION},
+        )
+
+    def test_only_passes_with_unresolved_error_is_inconclusive_never_pass(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses({1: ["not-json", "still-not-json"]})
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNone(run.evaluation_result)
+        self.assertEqual(len(run.criterion_errors), 1)
+
+    def test_multiple_criterion_errors_are_surfaced(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    1: ["not-json", "still-not-json"],
+                    3: ["{}", "{}"],
+                }
+            )
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNone(run.evaluation_result)
+        self.assertEqual(
+            tuple(error.criterion for error in run.criterion_errors),
+            (self.criteria[1], self.criteria[3]),
+        )
+
+    def test_partial_result_deduplication_remains_stable(self) -> None:
+        duplicate = failed_criterion_response(explanation="First finding wins.")
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [duplicate],
+                    1: [duplicate],
+                    2: ["not-json", "still-not-json"],
+                }
+            )
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(len(run.evaluation_result.issues), 1)  # type: ignore[union-attr]
+        self.assertEqual(run.evaluation_result.issues[0].message, "First finding wins.")  # type: ignore[union-attr]
+
+    def test_fault_tolerant_run_retries_each_failed_criterion_at_most_twice(self) -> None:
+        run, provider = self.evaluate_run(
+            self.run_responses({1: ["not-json", "still-not-json"]})
+        )
+
+        self.assertFalse(run.complete)
+        self.assertEqual(len(run.criterion_errors[0].attempt_errors), 2)
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
 
     def test_canonical_delivery_rule_is_checked_for_an_unrelated_scenario(self) -> None:
         specification = demo_agent_specification()
@@ -451,7 +570,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(len(provider.prompts), 1)
 
     def test_hidden_benchmark_and_runtime_inputs_never_enter_prompts(self) -> None:
-        _, provider = self.evaluate(self.passing_responses())
+        _, provider = self.evaluate_run(self.run_responses())
         implementation = demo_agent()
 
         for prompt in provider.prompts:

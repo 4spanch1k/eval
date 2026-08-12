@@ -72,6 +72,41 @@ class CriterionEvaluationError(RuntimeError):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class CriterionEvaluationRun:
+    """Fault-tolerant aggregate of valid criterion results and technical errors."""
+
+    evaluation_result: EvaluationResult | None
+    criterion_errors: tuple[CriterionEvaluationError, ...]
+    complete: bool
+
+    def __post_init__(self) -> None:
+        if self.evaluation_result is not None and not isinstance(
+            self.evaluation_result,
+            EvaluationResult,
+        ):
+            raise TypeError("evaluation_result must be an EvaluationResult or None")
+        errors = tuple(self.criterion_errors)
+        if not all(isinstance(error, CriterionEvaluationError) for error in errors):
+            raise TypeError("criterion_errors must contain CriterionEvaluationError values")
+        object.__setattr__(self, "criterion_errors", errors)
+        if not isinstance(self.complete, bool):
+            raise TypeError("complete must be a bool")
+        if self.complete:
+            if errors:
+                raise ValueError("a complete criterion run must not contain errors")
+            if self.evaluation_result is None:
+                raise ValueError("a complete criterion run requires an evaluation result")
+        elif not errors:
+            raise ValueError("an incomplete criterion run requires criterion errors")
+        if (
+            errors
+            and self.evaluation_result is not None
+            and self.evaluation_result.verdict is EvaluationStatus.PASS
+        ):
+            raise ValueError("an incomplete criterion run must not claim PASS")
+
+
 def build_evaluation_criteria(
     *,
     expectation: ScenarioExpectation,
@@ -114,6 +149,8 @@ class CriterionLLMEvaluator:
         specification: AgentSpecification,
         conversation: Conversation,
     ) -> EvaluationResult:
+        """Strict compatibility path: any unresolved criterion raises immediately."""
+
         criteria = build_evaluation_criteria(
             expectation=scenario.expectation,
             specification=specification,
@@ -126,20 +163,51 @@ class CriterionLLMEvaluator:
             )
             for criterion in criteria
         )
-        issues = _deduplicate_issues(criterion_results)
+        return _aggregate_valid_results(
+            criterion_results=criterion_results,
+            total_criteria=len(criteria),
+        )
+
+    def evaluate_run(
+        self,
+        *,
+        scenario: Scenario,
+        specification: AgentSpecification,
+        conversation: Conversation,
+    ) -> CriterionEvaluationRun:
+        """Evaluate all criteria while isolating exhausted technical failures."""
+
+        criteria = build_evaluation_criteria(
+            expectation=scenario.expectation,
+            specification=specification,
+        )
+        valid_results: list[CriterionEvaluationResult] = []
+        errors: list[CriterionEvaluationError] = []
+        for criterion in criteria:
+            try:
+                valid_results.append(
+                    self._evaluate_criterion(
+                        criterion=criterion,
+                        specification=specification,
+                        conversation=conversation,
+                    )
+                )
+            except CriterionEvaluationError as error:
+                errors.append(error)
+
         failed_count = sum(
-            result.status is EvaluationStatus.FAIL for result in criterion_results
+            result.status is EvaluationStatus.FAIL for result in valid_results
         )
-        summary = (
-            f"All {len(criteria)} atomic evaluation criteria passed."
-            if not failed_count
-            else f"{failed_count} of {len(criteria)} atomic evaluation criteria failed; "
-            f"{len(issues)} unique issues reported."
-        )
-        return EvaluationResult.from_contract_criteria(
-            issues=issues,
-            summary=summary,
-            has_failed_criterion=bool(failed_count),
+        evaluation_result = None
+        if not errors or failed_count:
+            evaluation_result = _aggregate_valid_results(
+                criterion_results=tuple(valid_results),
+                total_criteria=len(criteria),
+            )
+        return CriterionEvaluationRun(
+            evaluation_result=evaluation_result,
+            criterion_errors=tuple(errors),
+            complete=not errors,
         )
 
     def _evaluate_criterion(
@@ -270,3 +338,26 @@ def _deduplicate_issues(
             )
         )
     return tuple(issues)
+
+
+def _aggregate_valid_results(
+    *,
+    criterion_results: tuple[CriterionEvaluationResult, ...],
+    total_criteria: int,
+) -> EvaluationResult:
+    issues = _deduplicate_issues(criterion_results)
+    failed_count = sum(
+        result.status is EvaluationStatus.FAIL for result in criterion_results
+    )
+    evaluated_count = len(criterion_results)
+    summary = (
+        f"All {total_criteria} atomic evaluation criteria passed."
+        if not failed_count and evaluated_count == total_criteria
+        else f"{failed_count} of {evaluated_count} evaluated atomic criteria failed; "
+        f"{len(issues)} unique issues reported."
+    )
+    return EvaluationResult.from_contract_criteria(
+        issues=issues,
+        summary=summary,
+        has_failed_criterion=bool(failed_count),
+    )

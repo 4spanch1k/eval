@@ -12,7 +12,7 @@ from eval_core.benchmarks import (
     STATUS_WITHOUT_ORDER_NUMBER_FIXTURE_ID,
     frozen_evaluator_fixture_by_id,
 )
-from eval_core.criterion_evaluator import CriterionEvaluationError, CriterionLLMEvaluator
+from eval_core.criterion_evaluator import CriterionEvaluationRun, CriterionLLMEvaluator
 from eval_core.demo import (
     DeterministicDummyAgentAdapter,
     DeterministicSyntheticTester,
@@ -137,19 +137,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             messages=fixture.messages,
             status=ConversationStatus.COMPLETED,
         )
-        evaluator = (
-            CriterionLLMEvaluator(provider=provider)
-            if args.evaluator == "criterion"
-            else LLMEvaluator(provider=provider)
-        )
+        if args.evaluator == "criterion":
+            try:
+                run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+                    scenario=scenario,
+                    specification=demo_agent_specification(),
+                    conversation=conversation,
+                )
+            except LLMProviderError as error:
+                print(f"Error: {error}", file=sys.stderr)
+                return 1
+            return _print_criterion_evaluation_run(fixture_id=fixture.id, run=run)
         try:
-            evaluation = evaluator.evaluate(
+            evaluation = LLMEvaluator(provider=provider).evaluate(
                 scenario=scenario,
                 specification=demo_agent_specification(),
                 conversation=conversation,
             )
-        except CriterionEvaluationError as error:
-            return _print_criterion_evaluation_error(fixture_id=fixture.id, error=error)
         except (EvaluatorResponseError, LLMProviderError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -204,9 +208,43 @@ def _print_evaluation(*, fixture_id: str, evaluation: EvaluationResult) -> int:
     print("Evaluation")
     print(f"verdict: {evaluation.verdict.name}")
     print(f"summary: {evaluation.summary}\n")
+    _print_issues(evaluation)
+    return 0
+
+
+def _print_criterion_evaluation_run(
+    *,
+    fixture_id: str,
+    run: CriterionEvaluationRun,
+) -> int:
+    print(f"Fixture: {fixture_id}\n")
+    print("Evaluation")
+    if run.evaluation_result is None:
+        print("verdict: INCONCLUSIVE")
+        print("summary: Technical criterion errors left the evaluation incomplete; no valid failure was detected.")
+    else:
+        print(f"verdict: {run.evaluation_result.verdict.name}")
+        print(f"summary: {run.evaluation_result.summary}")
+    print(f"completeness: {'COMPLETE' if run.complete else 'INCOMPLETE'}\n")
+    if run.evaluation_result is None:
+        print("Issues: none")
+    else:
+        _print_issues(run.evaluation_result)
+    print("\nCriterion errors:")
+    if not run.criterion_errors:
+        print("none")
+    for error in run.criterion_errors:
+        print(f"- criterion kind: {error.criterion.kind.name}")
+        print(f"  criterion: {error.criterion.text}")
+        print(f"  attempts: {len(error.attempt_errors)}")
+        print(f"  error: {error.attempt_errors[-1]}")
+    return 0 if run.complete else 1
+
+
+def _print_issues(evaluation: EvaluationResult) -> None:
     if not evaluation.issues:
         print("Issues: none")
-        return 0
+        return
     print("Issues:")
     for issue in evaluation.issues:
         print(f"- category: {issue.category.name}")
@@ -214,21 +252,6 @@ def _print_evaluation(*, fixture_id: str, evaluation: EvaluationResult) -> int:
         print(f"  turn_index: {issue.turn_index}")
         print(f"  evidence: {issue.evidence}")
         print(f"  confidence: {issue.confidence:g}")
-    return 0
-
-
-def _print_criterion_evaluation_error(
-    *,
-    fixture_id: str,
-    error: CriterionEvaluationError,
-) -> int:
-    print(f"Fixture: {fixture_id}\n", file=sys.stderr)
-    print("Criterion Evaluation Error", file=sys.stderr)
-    print(f"criterion kind: {error.criterion.kind.name}", file=sys.stderr)
-    print(f"criterion: {error.criterion.text}", file=sys.stderr)
-    print(f"attempts: {len(error.attempt_errors)}", file=sys.stderr)
-    print(f"error: {error.attempt_errors[-1]}", file=sys.stderr)
-    return 1
 
 
 def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
