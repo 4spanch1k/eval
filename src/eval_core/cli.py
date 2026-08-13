@@ -31,7 +31,11 @@ from eval_core.domain import (
     IssueCategory,
     Scenario,
 )
-from eval_core.evaluator_benchmark import EvaluatorBenchmarkReport, run_evaluator_benchmark
+from eval_core.evaluator_benchmark import (
+    EvaluatorBenchmarkReport,
+    run_criterion_evaluator_benchmark,
+    run_evaluator_benchmark,
+)
 from eval_core.llm_agent import LLMAgentAdapter
 from eval_core.llm_evaluator import EvaluatorResponseError, LLMEvaluator
 from eval_core.llm_tester import LLMSyntheticTester
@@ -67,7 +71,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="single-shot",
         help="select the evaluator implementation (default: single-shot)",
     )
-    subparsers.add_parser("benchmark-evaluator", help="score the evaluator against all frozen fixtures")
+    benchmark = subparsers.add_parser(
+        "benchmark-evaluator",
+        help="score the evaluator against all frozen fixtures",
+    )
+    benchmark.add_argument(
+        "--evaluator",
+        choices=("single-shot", "criterion"),
+        default="single-shot",
+        help="select the evaluator implementation (default: single-shot)",
+    )
     subparsers.add_parser("run", help="reserved for a future configurable conversation runner")
     subparsers.add_parser("regression", help="reserved for future run comparison")
     return parser
@@ -166,7 +179,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Error: {error}", file=sys.stderr)
             return 2
         try:
-            report = run_evaluator_benchmark(evaluator=LLMEvaluator(provider=provider))
+            report = (
+                run_criterion_evaluator_benchmark(
+                    evaluator=CriterionLLMEvaluator(provider=provider)
+                )
+                if args.evaluator == "criterion"
+                else run_evaluator_benchmark(evaluator=LLMEvaluator(provider=provider))
+            )
         except (EvaluatorResponseError, LLMProviderError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -259,7 +278,9 @@ def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
     for fixture in report.fixtures:
         print(f"\nFixture: {fixture.fixture_id}")
         print(f"expected: {fixture.expected_verdict.name}")
-        print(f"actual: {fixture.actual_verdict.name}")
+        print(f"actual: {fixture.actual_outcome.name}")
+        print(f"completeness: {'COMPLETE' if fixture.complete else 'INCOMPLETE'}")
+        print(f"criterion errors: {fixture.criterion_error_count}")
         print(f"verdict correct: {'yes' if fixture.verdict_correct else 'no'}")
         print(f"categories expected: {_format_categories(fixture.expected_categories)}")
         print(f"categories detected: {_format_categories(fixture.detected_categories)}")
@@ -270,12 +291,16 @@ def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
         print(f"result: {'MATCH' if fixture.exact_match else 'MISMATCH'}")
     print("\nSummary")
     print(f"fixtures: {len(report.fixtures)}")
-    print(f"verdict accuracy: {report.verdict_accuracy:.1%}")
+    print(f"verdict accuracy: {report.verdict_accuracy:.1%} (conclusive only)")
     print(f"category precision: {report.category_precision:.1%}")
     print(f"category recall: {report.category_recall:.1%}")
     print(f"category F1: {report.category_f1:.1%}")
     print(f"exact fixture match: {report.exact_fixture_match_rate:.1%}")
     print(f"control false positives: {report.control_false_positive_count}")
+    print(f"complete runs: {report.complete_runs}")
+    print(f"incomplete runs: {report.incomplete_runs}")
+    print(f"inconclusive runs: {report.inconclusive_runs}")
+    print(f"criterion errors: {report.criterion_error_count}")
     return 0
 
 

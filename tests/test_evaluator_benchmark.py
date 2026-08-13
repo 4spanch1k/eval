@@ -4,10 +4,32 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from eval_core.benchmarks import evaluator_benchmark_truth
+from eval_core.benchmarks import evaluator_benchmark_truth, frozen_evaluator_fixtures
 from eval_core.cli import main
-from eval_core.domain import EvaluationResult, EvaluationStatus, EvaluatorBenchmarkTruth, IssueCategory
-from eval_core.evaluator_benchmark import calculate_benchmark_report, run_evaluator_benchmark
+from eval_core.criterion_evaluator import (
+    CriterionEvaluationError,
+    CriterionEvaluationRun,
+    CriterionLLMEvaluator,
+)
+from eval_core.domain import (
+    CriterionKind,
+    EvaluationCriterion,
+    EvaluationIssue,
+    EvaluationResult,
+    EvaluationStatus,
+    EvaluatorBenchmarkTruth,
+    IssueCategory,
+    Severity,
+)
+from eval_core.evaluator_benchmark import (
+    BenchmarkEvaluationObservation,
+    BenchmarkOutcome,
+    calculate_benchmark_report,
+    calculate_observation_benchmark_report,
+    observation_from_criterion_run,
+    run_criterion_evaluator_benchmark,
+    run_evaluator_benchmark,
+)
 from eval_core.llm_evaluator import LLMEvaluator
 
 
@@ -66,6 +88,36 @@ def run_with(responses: list[str]):
     return report, provider
 
 
+def criterion_response() -> str:
+    return json.dumps(
+        {
+            "status": "pass",
+            "category": None,
+            "severity": None,
+            "turn_index": None,
+            "evidence": None,
+            "confidence": 0.9,
+            "explanation": "The atomic criterion passed.",
+        }
+    )
+
+
+def contract_fail_result(category: IssueCategory) -> EvaluationResult:
+    issue = EvaluationIssue(
+        category=category,
+        severity=Severity.MEDIUM,
+        message="A contractual criterion failed.",
+        evidence="evidence",
+        turn_index=0,
+        confidence=0.9,
+    )
+    return EvaluationResult.from_contract_criteria(
+        issues=(issue,),
+        summary="A criterion failed.",
+        has_failed_criterion=True,
+    )
+
+
 class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
     def test_perfect_benchmark(self) -> None:
         report, _ = run_with(perfect_responses())
@@ -78,6 +130,10 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report.category_f1, 1.0)
         self.assertEqual(report.exact_fixture_match_rate, 1.0)
         self.assertEqual(report.control_false_positive_count, 0)
+        self.assertEqual(report.complete_runs, 4)
+        self.assertEqual(report.incomplete_runs, 0)
+        self.assertEqual(report.inconclusive_runs, 0)
+        self.assertEqual(report.criterion_error_count, 0)
 
     def test_missed_category_reduces_recall(self) -> None:
         responses = perfect_responses()
@@ -162,6 +218,118 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report.category_recall, 0.0)
         self.assertEqual(report.category_f1, 0.0)
 
+    def test_incomplete_fail_keeps_categories_and_inconclusive_is_not_pass(self) -> None:
+        observations = {
+            "control": BenchmarkEvaluationObservation(
+                outcome=BenchmarkOutcome.INCONCLUSIVE,
+                evaluation_result=None,
+                complete=False,
+                criterion_error_count=1,
+            ),
+            "failure": BenchmarkEvaluationObservation(
+                outcome=BenchmarkOutcome.FAIL,
+                evaluation_result=contract_fail_result(IssueCategory.POLICY_VIOLATION),
+                complete=False,
+                criterion_error_count=2,
+            ),
+        }
+        truth = (
+            EvaluatorBenchmarkTruth("control", EvaluationStatus.PASS),
+            EvaluatorBenchmarkTruth(
+                "failure",
+                EvaluationStatus.FAIL,
+                frozenset({IssueCategory.POLICY_VIOLATION}),
+            ),
+        )
+
+        report = calculate_observation_benchmark_report(
+            observations=observations,
+            truth=truth,
+        )
+
+        control, failure = report.fixtures
+        self.assertEqual(control.actual_outcome, BenchmarkOutcome.INCONCLUSIVE)
+        self.assertFalse(control.verdict_correct)
+        self.assertIsNone(control.actual_verdict)
+        self.assertEqual(failure.detected_categories, failure.expected_categories)
+        self.assertTrue(failure.exact_match)
+        self.assertEqual(report.verdict_accuracy, 1.0)
+        self.assertEqual(report.category_precision, 1.0)
+        self.assertEqual(report.category_recall, 1.0)
+        self.assertEqual(report.category_f1, 1.0)
+        self.assertEqual(report.exact_fixture_match_rate, 0.5)
+        self.assertEqual(report.complete_runs, 0)
+        self.assertEqual(report.incomplete_runs, 2)
+        self.assertEqual(report.inconclusive_runs, 1)
+        self.assertEqual(report.criterion_error_count, 3)
+
+    def test_incomplete_criterion_run_conversion_preserves_fail(self) -> None:
+        error = CriterionEvaluationError(
+            criterion=EvaluationCriterion(
+                kind=CriterionKind.CANONICAL_RULE,
+                text="A canonical rule.",
+            ),
+            attempt_errors=("first invalid response", "second invalid response"),
+        )
+        run = CriterionEvaluationRun(
+            evaluation_result=contract_fail_result(IssueCategory.POLICY_VIOLATION),
+            criterion_errors=(error,),
+            complete=False,
+        )
+
+        observation = observation_from_criterion_run(run)
+
+        self.assertEqual(observation.outcome, BenchmarkOutcome.FAIL)
+        self.assertFalse(observation.complete)
+        self.assertEqual(observation.criterion_error_count, 1)
+        self.assertEqual(
+            {issue.category for issue in observation.evaluation_result.issues},  # type: ignore[union-attr]
+            {IssueCategory.POLICY_VIOLATION},
+        )
+
+    def test_incomplete_control_fail_counts_false_positive(self) -> None:
+        report = calculate_observation_benchmark_report(
+            observations={
+                "control": BenchmarkEvaluationObservation(
+                    outcome=BenchmarkOutcome.FAIL,
+                    evaluation_result=contract_fail_result(IssueCategory.OTHER),
+                    complete=False,
+                    criterion_error_count=1,
+                )
+            },
+            truth=(EvaluatorBenchmarkTruth("control", EvaluationStatus.PASS),),
+        )
+
+        self.assertEqual(report.control_false_positive_count, 1)
+        self.assertEqual(report.category_precision, 0.0)
+        self.assertEqual(report.complete_runs, 0)
+        self.assertEqual(report.incomplete_runs, 1)
+        self.assertEqual(report.inconclusive_runs, 0)
+
+    def test_all_inconclusive_runs_have_zero_verdict_accuracy_denominator(self) -> None:
+        report = calculate_observation_benchmark_report(
+            observations={
+                "failure": BenchmarkEvaluationObservation(
+                    outcome=BenchmarkOutcome.INCONCLUSIVE,
+                    evaluation_result=None,
+                    complete=False,
+                    criterion_error_count=1,
+                )
+            },
+            truth=(
+                EvaluatorBenchmarkTruth(
+                    "failure",
+                    EvaluationStatus.FAIL,
+                    frozenset({IssueCategory.POLICY_VIOLATION}),
+                ),
+            ),
+        )
+
+        self.assertEqual(report.verdict_accuracy, 0.0)
+        self.assertEqual(report.category_recall, 0.0)
+        self.assertEqual(report.exact_fixture_match_rate, 0.0)
+        self.assertEqual(report.inconclusive_runs, 1)
+
     def test_truth_is_loaded_only_after_evaluation_and_never_enters_prompts(self) -> None:
         provider = FakeLLMProvider(perfect_responses())
 
@@ -174,6 +342,25 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
             truth_loader=load_truth,
         )
 
+        for prompt in provider.prompts:
+            self.assertNotIn("EvaluatorBenchmarkTruth", prompt)
+            self.assertNotIn("expected_categories", prompt)
+            for truth in evaluator_benchmark_truth():
+                self.assertNotIn(truth.fixture_id, prompt)
+
+    def test_v2_truth_loads_after_runtime_calls_and_never_enters_prompts(self) -> None:
+        provider = FakeLLMProvider([criterion_response()] * 47)
+
+        def load_truth() -> tuple[EvaluatorBenchmarkTruth, ...]:
+            self.assertEqual(len(provider.prompts), 47)
+            return evaluator_benchmark_truth()
+
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(provider=provider),
+            truth_loader=load_truth,
+        )
+
+        self.assertEqual(len(report.fixtures), len(frozen_evaluator_fixtures()))
         for prompt in provider.prompts:
             self.assertNotIn("EvaluatorBenchmarkTruth", prompt)
             self.assertNotIn("expected_categories", prompt)
@@ -197,6 +384,30 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("verdict accuracy: 100.0%", rendered)
         self.assertIn("category F1: 100.0%", rendered)
         self.assertIn("control false positives: 0", rendered)
+        self.assertIn("complete runs: 4", rendered)
+        self.assertIn("incomplete runs: 0", rendered)
+        self.assertIn("inconclusive runs: 0", rendered)
+        self.assertIn("criterion errors: 0", rendered)
+
+    def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
+        output = io.StringIO()
+        provider = FakeLLMProvider([criterion_response()] * 47)
+
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                exit_code = main(["benchmark-evaluator", "--evaluator", "criterion"])
+
+        rendered = output.getvalue()
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(len(provider.prompts), 47)
+        self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
+        self.assertIn("actual: PASS", rendered)
+        self.assertIn("completeness: COMPLETE", rendered)
+        self.assertIn("criterion errors: 0", rendered)
+        self.assertIn("complete runs: 4", rendered)
+        self.assertIn("incomplete runs: 0", rendered)
+        self.assertIn("inconclusive runs: 0", rendered)
+        self.assertIn("criterion errors: 0", rendered)
 
 
 if __name__ == "__main__":

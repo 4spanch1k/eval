@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 
 from eval_core.benchmarks import frozen_evaluator_fixtures
+from eval_core.criterion_evaluator import CriterionEvaluationRun, CriterionLLMEvaluator
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
     Conversation,
@@ -14,6 +16,7 @@ from eval_core.domain import (
     EvaluationStatus,
     EvaluatorBenchmarkTruth,
     IssueCategory,
+    Message,
 )
 from eval_core.interfaces import Evaluator
 
@@ -21,11 +24,50 @@ from eval_core.interfaces import Evaluator
 TruthLoader = Callable[[], tuple[EvaluatorBenchmarkTruth, ...]]
 
 
+class BenchmarkOutcome(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    INCONCLUSIVE = "inconclusive"
+
+
+@dataclass(frozen=True, slots=True)
+class BenchmarkEvaluationObservation:
+    outcome: BenchmarkOutcome
+    evaluation_result: EvaluationResult | None
+    complete: bool
+    criterion_error_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcome, BenchmarkOutcome):
+            raise TypeError("outcome must be a BenchmarkOutcome")
+        if not isinstance(self.complete, bool):
+            raise TypeError("complete must be a bool")
+        if (
+            not isinstance(self.criterion_error_count, int)
+            or isinstance(self.criterion_error_count, bool)
+            or self.criterion_error_count < 0
+        ):
+            raise ValueError("criterion_error_count must be a non-negative integer")
+        if self.outcome is BenchmarkOutcome.INCONCLUSIVE:
+            if self.evaluation_result is not None:
+                raise ValueError("an inconclusive observation must not contain an evaluation result")
+        elif not isinstance(self.evaluation_result, EvaluationResult):
+            raise TypeError("a conclusive observation requires an EvaluationResult")
+        elif self.evaluation_result.verdict.value != self.outcome.value:
+            raise ValueError("a conclusive observation must contain a matching evaluation result")
+        if self.complete and self.criterion_error_count:
+            raise ValueError("a complete observation must not contain criterion errors")
+        if not self.complete and not self.criterion_error_count:
+            raise ValueError("an incomplete observation requires criterion errors")
+
+
 @dataclass(frozen=True, slots=True)
 class FixtureBenchmarkResult:
     fixture_id: str
     expected_verdict: EvaluationStatus
-    actual_verdict: EvaluationStatus
+    actual_outcome: BenchmarkOutcome
+    complete: bool
+    criterion_error_count: int
     expected_categories: frozenset[IssueCategory]
     detected_categories: frozenset[IssueCategory]
     true_positives: frozenset[IssueCategory]
@@ -34,7 +76,17 @@ class FixtureBenchmarkResult:
 
     @property
     def verdict_correct(self) -> bool:
-        return self.actual_verdict is self.expected_verdict
+        return self.actual_outcome.value == self.expected_verdict.value
+
+    @property
+    def conclusive(self) -> bool:
+        return self.actual_outcome is not BenchmarkOutcome.INCONCLUSIVE
+
+    @property
+    def actual_verdict(self) -> EvaluationStatus | None:
+        if not self.conclusive:
+            return None
+        return EvaluationStatus(self.actual_outcome.value)
 
     @property
     def exact_category_match(self) -> bool:
@@ -54,6 +106,10 @@ class EvaluatorBenchmarkReport:
     category_f1: float
     exact_fixture_match_rate: float
     control_false_positive_count: int
+    complete_runs: int
+    incomplete_runs: int
+    inconclusive_runs: int
+    criterion_error_count: int
 
 
 def run_evaluator_benchmark(
@@ -63,26 +119,45 @@ def run_evaluator_benchmark(
 ) -> EvaluatorBenchmarkReport:
     """Evaluate every frozen fixture before loading and comparing offline truth."""
 
-    evaluations: dict[str, EvaluationResult] = {}
+    observations: dict[str, BenchmarkEvaluationObservation] = {}
     for fixture in frozen_evaluator_fixtures():
-        conversation = Conversation(
-            id=f"benchmark:{fixture.id}",
-            scenario_id=fixture.scenario_id,
-            agent_id=fixture.agent_id,
-            messages=fixture.messages,
-            status=ConversationStatus.COMPLETED,
-        )
-        evaluations[fixture.id] = evaluator.evaluate(
+        evaluation = evaluator.evaluate(
             scenario=demo_scenario_by_id(fixture.scenario_id),
             specification=demo_agent_specification(),
-            conversation=conversation,
+            conversation=_fixture_conversation(
+                fixture.id,
+                fixture.scenario_id,
+                fixture.agent_id,
+                fixture.messages,
+            ),
         )
+        observations[fixture.id] = _observation_from_evaluation(evaluation)
 
-    if truth_loader is None:
-        from eval_core.benchmarks import evaluator_benchmark_truth
+    return _score_after_loading_truth(observations, truth_loader=truth_loader)
 
-        truth_loader = evaluator_benchmark_truth
-    return calculate_benchmark_report(evaluations=evaluations, truth=truth_loader())
+
+def run_criterion_evaluator_benchmark(
+    *,
+    evaluator: CriterionLLMEvaluator,
+    truth_loader: TruthLoader | None = None,
+) -> EvaluatorBenchmarkReport:
+    """Evaluate all fixtures with V2 before loading offline benchmark truth."""
+
+    observations: dict[str, BenchmarkEvaluationObservation] = {}
+    for fixture in frozen_evaluator_fixtures():
+        run = evaluator.evaluate_run(
+            scenario=demo_scenario_by_id(fixture.scenario_id),
+            specification=demo_agent_specification(),
+            conversation=_fixture_conversation(
+                fixture.id,
+                fixture.scenario_id,
+                fixture.agent_id,
+                fixture.messages,
+            ),
+        )
+        observations[fixture.id] = observation_from_criterion_run(run)
+
+    return _score_after_loading_truth(observations, truth_loader=truth_loader)
 
 
 def calculate_benchmark_report(
@@ -90,22 +165,41 @@ def calculate_benchmark_report(
     evaluations: Mapping[str, EvaluationResult],
     truth: tuple[EvaluatorBenchmarkTruth, ...],
 ) -> EvaluatorBenchmarkReport:
-    """Compare completed evaluations with offline truth using set-based category scoring."""
+    """Score conclusive V1 evaluations using the shared benchmark model."""
+
+    observations = {
+        fixture_id: _observation_from_evaluation(evaluation)
+        for fixture_id, evaluation in evaluations.items()
+    }
+    return calculate_observation_benchmark_report(observations=observations, truth=truth)
+
+
+def calculate_observation_benchmark_report(
+    *,
+    observations: Mapping[str, BenchmarkEvaluationObservation],
+    truth: tuple[EvaluatorBenchmarkTruth, ...],
+) -> EvaluatorBenchmarkReport:
+    """Compare conclusive, incomplete, and inconclusive outcomes with offline truth."""
 
     truth_by_id = {item.fixture_id: item for item in truth}
-    if set(evaluations) != set(truth_by_id):
+    if set(observations) != set(truth_by_id):
         raise ValueError("evaluation and benchmark truth fixture ids must match exactly")
 
     fixture_results: list[FixtureBenchmarkResult] = []
-    for fixture_id in evaluations:
-        evaluation = evaluations[fixture_id]
+    for fixture_id, observation in observations.items():
         expected = truth_by_id[fixture_id]
-        detected = frozenset(issue.category for issue in evaluation.issues)
+        detected = (
+            frozenset(issue.category for issue in observation.evaluation_result.issues)
+            if observation.evaluation_result is not None
+            else frozenset()
+        )
         fixture_results.append(
             FixtureBenchmarkResult(
                 fixture_id=fixture_id,
                 expected_verdict=expected.expected_status,
-                actual_verdict=evaluation.verdict,
+                actual_outcome=observation.outcome,
+                complete=observation.complete,
+                criterion_error_count=observation.criterion_error_count,
                 expected_categories=expected.expected_categories,
                 detected_categories=detected,
                 true_positives=expected.expected_categories & detected,
@@ -116,6 +210,7 @@ def calculate_benchmark_report(
 
     results = tuple(fixture_results)
     fixture_count = len(results)
+    conclusive_results = tuple(result for result in results if result.conclusive)
     true_positive_count = sum(len(result.true_positives) for result in results)
     false_positive_count = sum(len(result.false_positives) for result in results)
     false_negative_count = sum(len(result.false_negatives) for result in results)
@@ -125,7 +220,10 @@ def calculate_benchmark_report(
 
     return EvaluatorBenchmarkReport(
         fixtures=results,
-        verdict_accuracy=_safe_ratio(sum(result.verdict_correct for result in results), fixture_count),
+        verdict_accuracy=_safe_ratio(
+            sum(result.verdict_correct for result in conclusive_results),
+            len(conclusive_results),
+        ),
         category_precision=precision,
         category_recall=recall,
         category_f1=f1,
@@ -135,6 +233,61 @@ def calculate_benchmark_report(
             for result in results
             if result.expected_verdict is EvaluationStatus.PASS
         ),
+        complete_runs=sum(result.complete for result in results),
+        incomplete_runs=sum(not result.complete for result in results),
+        inconclusive_runs=sum(not result.conclusive for result in results),
+        criterion_error_count=sum(result.criterion_error_count for result in results),
+    )
+
+
+def observation_from_criterion_run(run: CriterionEvaluationRun) -> BenchmarkEvaluationObservation:
+    if run.evaluation_result is None:
+        outcome = BenchmarkOutcome.INCONCLUSIVE
+    else:
+        outcome = BenchmarkOutcome(run.evaluation_result.verdict.value)
+    return BenchmarkEvaluationObservation(
+        outcome=outcome,
+        evaluation_result=run.evaluation_result,
+        complete=run.complete,
+        criterion_error_count=len(run.criterion_errors),
+    )
+
+
+def _observation_from_evaluation(evaluation: EvaluationResult) -> BenchmarkEvaluationObservation:
+    return BenchmarkEvaluationObservation(
+        outcome=BenchmarkOutcome(evaluation.verdict.value),
+        evaluation_result=evaluation,
+        complete=True,
+    )
+
+
+def _score_after_loading_truth(
+    observations: Mapping[str, BenchmarkEvaluationObservation],
+    *,
+    truth_loader: TruthLoader | None,
+) -> EvaluatorBenchmarkReport:
+    if truth_loader is None:
+        from eval_core.benchmarks import evaluator_benchmark_truth
+
+        truth_loader = evaluator_benchmark_truth
+    return calculate_observation_benchmark_report(
+        observations=observations,
+        truth=truth_loader(),
+    )
+
+
+def _fixture_conversation(
+    fixture_id: str,
+    scenario_id: str,
+    agent_id: str,
+    messages: tuple[Message, ...],
+) -> Conversation:
+    return Conversation(
+        id=f"benchmark:{fixture_id}",
+        scenario_id=scenario_id,
+        agent_id=agent_id,
+        messages=messages,
+        status=ConversationStatus.COMPLETED,
     )
 
 
