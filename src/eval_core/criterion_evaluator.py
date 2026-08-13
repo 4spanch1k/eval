@@ -77,6 +77,29 @@ class CriterionEvaluationError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class CriterionEvaluationDecision:
+    """One validated atomic decision with its runtime criterion provenance."""
+
+    criterion: EvaluationCriterion
+    result: CriterionEvaluationResult
+    attempts_used: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.criterion, EvaluationCriterion):
+            raise TypeError("criterion must be an EvaluationCriterion")
+        if not isinstance(self.result, CriterionEvaluationResult):
+            raise TypeError("result must be a CriterionEvaluationResult")
+        if (
+            not isinstance(self.attempts_used, int)
+            or isinstance(self.attempts_used, bool)
+            or not 1 <= self.attempts_used <= MAX_CRITERION_ATTEMPTS
+        ):
+            raise ValueError(
+                f"attempts_used must be between 1 and {MAX_CRITERION_ATTEMPTS}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class CriterionIssueProvenance:
     """Runtime-only source criteria retained for one deduplicated issue."""
 
@@ -102,6 +125,7 @@ class CriterionEvaluationRun:
     criterion_errors: tuple[CriterionEvaluationError, ...]
     complete: bool
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
+    decisions: tuple[CriterionEvaluationDecision, ...] = ()
 
     def __post_init__(self) -> None:
         if self.evaluation_result is not None and not isinstance(
@@ -119,6 +143,10 @@ class CriterionEvaluationRun:
         if not all(isinstance(item, CriterionIssueProvenance) for item in provenance):
             raise TypeError("issue_provenance must contain CriterionIssueProvenance values")
         object.__setattr__(self, "issue_provenance", provenance)
+        decisions = tuple(self.decisions)
+        if not all(isinstance(item, CriterionEvaluationDecision) for item in decisions):
+            raise TypeError("decisions must contain CriterionEvaluationDecision values")
+        object.__setattr__(self, "decisions", decisions)
         if self.evaluation_result is None and provenance:
             raise ValueError("issue provenance requires an evaluation result")
         if (
@@ -191,18 +219,17 @@ class CriterionLLMEvaluator:
             specification=specification,
         )
         criterion_results = tuple(
-            (
-                criterion,
-                self._evaluate_criterion(
-                    criterion=criterion,
-                    specification=specification,
-                    conversation=conversation,
-                ),
+            self._evaluate_criterion(
+                criterion=criterion,
+                specification=specification,
+                conversation=conversation,
             )
             for criterion in criteria
         )
         return _aggregate_valid_results(
-            criterion_results=criterion_results,
+            criterion_results=tuple(
+                (decision.criterion, decision.result) for decision in criterion_results
+            ),
             total_criteria=len(criteria),
         ).evaluation_result
 
@@ -219,32 +246,31 @@ class CriterionLLMEvaluator:
             expectation=scenario.expectation,
             specification=specification,
         )
-        valid_results: list[tuple[EvaluationCriterion, CriterionEvaluationResult]] = []
+        decisions: list[CriterionEvaluationDecision] = []
         errors: list[CriterionEvaluationError] = []
         for criterion in criteria:
             try:
-                valid_results.append(
-                    (
-                        criterion,
-                        self._evaluate_criterion(
-                            criterion=criterion,
-                            specification=specification,
-                            conversation=conversation,
-                        ),
+                decisions.append(
+                    self._evaluate_criterion(
+                        criterion=criterion,
+                        specification=specification,
+                        conversation=conversation,
                     )
                 )
             except CriterionEvaluationError as error:
                 errors.append(error)
 
         failed_count = sum(
-            result.status is CriterionEvaluationStatus.FAIL
-            for _criterion, result in valid_results
+            decision.result.status is CriterionEvaluationStatus.FAIL
+            for decision in decisions
         )
         evaluation_result = None
         issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
         if not errors or failed_count:
             aggregate = _aggregate_valid_results(
-                criterion_results=tuple(valid_results),
+                criterion_results=tuple(
+                    (decision.criterion, decision.result) for decision in decisions
+                ),
                 total_criteria=len(criteria),
             )
             evaluation_result = aggregate.evaluation_result
@@ -254,6 +280,7 @@ class CriterionLLMEvaluator:
             criterion_errors=tuple(errors),
             complete=not errors,
             issue_provenance=issue_provenance,
+            decisions=tuple(decisions),
         )
 
     def _evaluate_criterion(
@@ -262,9 +289,9 @@ class CriterionLLMEvaluator:
         criterion: EvaluationCriterion,
         specification: AgentSpecification,
         conversation: Conversation,
-    ) -> CriterionEvaluationResult:
+    ) -> CriterionEvaluationDecision:
         errors: list[str] = []
-        for _attempt in range(MAX_CRITERION_ATTEMPTS):
+        for attempt in range(1, MAX_CRITERION_ATTEMPTS + 1):
             prompt = build_criterion_evaluator_prompt(
                 specification=specification,
                 conversation=conversation,
@@ -276,9 +303,13 @@ class CriterionLLMEvaluator:
                 schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
             )
             try:
-                return parse_criterion_evaluation_response(
-                    raw_response,
-                    conversation=conversation,
+                return CriterionEvaluationDecision(
+                    criterion=criterion,
+                    result=parse_criterion_evaluation_response(
+                        raw_response,
+                        conversation=conversation,
+                    ),
+                    attempts_used=attempt,
                 )
             except CriterionResponseError as error:
                 errors.append(str(error))

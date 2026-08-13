@@ -8,6 +8,7 @@ from enum import StrEnum
 
 from eval_core.benchmarks import frozen_evaluator_fixtures
 from eval_core.criterion_evaluator import (
+    CriterionEvaluationDecision,
     CriterionEvaluationRun,
     CriterionIssueProvenance,
     CriterionLLMEvaluator,
@@ -41,6 +42,7 @@ class BenchmarkEvaluationObservation:
     complete: bool
     criterion_error_count: int = 0
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
+    criterion_decisions: tuple[CriterionEvaluationDecision, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, BenchmarkOutcome):
@@ -76,6 +78,10 @@ class BenchmarkEvaluationObservation:
             and tuple(item.issue for item in provenance) != self.evaluation_result.issues
         ):
             raise ValueError("issue provenance must correspond to evaluation result issues")
+        decisions = tuple(self.criterion_decisions)
+        if not all(isinstance(item, CriterionEvaluationDecision) for item in decisions):
+            raise TypeError("criterion_decisions must contain CriterionEvaluationDecision values")
+        object.__setattr__(self, "criterion_decisions", decisions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +97,7 @@ class FixtureBenchmarkResult:
     false_positives: frozenset[IssueCategory]
     false_negatives: frozenset[IssueCategory]
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
+    criterion_decisions: tuple[CriterionEvaluationDecision, ...] = ()
 
     @property
     def verdict_correct(self) -> bool:
@@ -224,6 +231,7 @@ def calculate_observation_benchmark_report(
                 false_positives=detected - expected.expected_categories,
                 false_negatives=expected.expected_categories - detected,
                 issue_provenance=observation.issue_provenance,
+                criterion_decisions=observation.criterion_decisions,
             )
         )
 
@@ -270,6 +278,7 @@ def observation_from_criterion_run(run: CriterionEvaluationRun) -> BenchmarkEval
         complete=run.complete,
         criterion_error_count=len(run.criterion_errors),
         issue_provenance=run.issue_provenance,
+        criterion_decisions=run.decisions,
     )
 
 

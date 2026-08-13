@@ -331,6 +331,12 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
             provenance.source_criteria[0].text,
             "respond in Kazakh after the customer switches",
         )
+        self.assertEqual(len(language_fixture.criterion_decisions), 10)
+        self.assertEqual(
+            language_fixture.criterion_decisions[0].result.status.value,
+            "fail",
+        )
+        self.assertEqual(language_fixture.criterion_decisions[0].attempts_used, 1)
 
     def test_provenance_does_not_change_category_set_scoring(self) -> None:
         evaluation = contract_fail_result(IssueCategory.POLICY_VIOLATION)

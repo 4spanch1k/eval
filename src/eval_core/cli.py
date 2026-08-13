@@ -27,6 +27,7 @@ from eval_core.domain import (
     Conversation,
     ConversationResult,
     ConversationStatus,
+    CriterionEvaluationStatus,
     EvaluationResult,
     IssueCategory,
     Scenario,
@@ -70,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("single-shot", "criterion"),
         default="single-shot",
         help="select the evaluator implementation (default: single-shot)",
+    )
+    evaluator_demo.add_argument(
+        "--show-criteria",
+        action="store_true",
+        help="print every atomic criterion decision (criterion evaluator only)",
     )
     benchmark = subparsers.add_parser(
         "benchmark-evaluator",
@@ -136,6 +142,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exit_code
 
     if args.command == "evaluate-fixture":
+        if args.show_criteria and args.evaluator != "criterion":
+            print("Error: --show-criteria requires --evaluator criterion.", file=sys.stderr)
+            return 2
         try:
             provider = DeepSeekProvider.from_environment()
         except LLMConfigurationError as error:
@@ -160,7 +169,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             except LLMProviderError as error:
                 print(f"Error: {error}", file=sys.stderr)
                 return 1
-            return _print_criterion_evaluation_run(fixture_id=fixture.id, run=run)
+            return _print_criterion_evaluation_run(
+                fixture_id=fixture.id,
+                run=run,
+                show_criteria=args.show_criteria,
+            )
         try:
             evaluation = LLMEvaluator(provider=provider).evaluate(
                 scenario=scenario,
@@ -235,6 +248,7 @@ def _print_criterion_evaluation_run(
     *,
     fixture_id: str,
     run: CriterionEvaluationRun,
+    show_criteria: bool = False,
 ) -> int:
     print(f"Fixture: {fixture_id}\n")
     print("Evaluation")
@@ -257,6 +271,28 @@ def _print_criterion_evaluation_run(
         print(f"  criterion: {error.criterion.text}")
         print(f"  attempts: {len(error.attempt_errors)}")
         print(f"  error: {error.attempt_errors[-1]}")
+    if show_criteria:
+        print("\nCriterion decisions:")
+        if not run.decisions:
+            print("none")
+        for decision in run.decisions:
+            result = decision.result
+            print("Criterion")
+            print(f"kind: {decision.criterion.kind.name}")
+            print(f"text: {decision.criterion.text}")
+            print(f"status: {result.status.name}")
+            if result.status is CriterionEvaluationStatus.FAIL:
+                assert result.category is not None
+                assert result.severity is not None
+                assert result.turn_index is not None
+                assert result.evidence is not None
+                print(f"category: {result.category.name}")
+                print(f"severity: {result.severity.name}")
+                print(f"turn_index: {result.turn_index}")
+                print(f"evidence: {result.evidence}")
+            print(f"confidence: {result.confidence:g}")
+            print(f"explanation: {result.explanation}")
+            print(f"attempts: {decision.attempts_used}")
     return 0 if run.complete else 1
 
 

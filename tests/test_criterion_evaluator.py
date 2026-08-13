@@ -365,6 +365,19 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(result.verdict, EvaluationStatus.FAIL)
         self.assertEqual(result.issues[0].severity, Severity.CRITICAL)
 
+    def test_decision_retains_attempt_count_after_retry(self) -> None:
+        run, provider = self.evaluate_run(
+            self.run_responses({0: ["not-json", criterion_response()]})
+        )
+
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+        self.assertEqual(run.decisions[0].criterion, self.criteria[0])
+        self.assertEqual(run.decisions[0].attempts_used, 2)
+        self.assertEqual(
+            run.decisions[0].result.status,
+            CriterionEvaluationStatus.PASS,
+        )
+
     def test_two_failed_attempts_produce_explicit_evaluation_error(self) -> None:
         provider = FakeLLMProvider(["not-json", "still-not-json"])
 
@@ -495,6 +508,14 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertIsNotNone(run.evaluation_result)
         self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
         self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
+        self.assertEqual(len(run.decisions), len(self.criteria))
+        self.assertTrue(
+            all(
+                decision.result.status is CriterionEvaluationStatus.PASS
+                for decision in run.decisions
+            )
+        )
+        self.assertTrue(all(decision.attempts_used == 1 for decision in run.decisions))
 
     def test_pass_and_not_applicable_produce_pass_without_issue(self) -> None:
         run, _ = self.evaluate_run(
@@ -516,6 +537,10 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
         self.assertIn("1 was not applicable", run.evaluation_result.summary)  # type: ignore[union-attr]
         self.assertEqual(run.issue_provenance, ())
+        self.assertEqual(
+            run.decisions[0].result.status,
+            CriterionEvaluationStatus.NOT_APPLICABLE,
+        )
 
     def test_fail_and_not_applicable_produce_fail(self) -> None:
         run, _ = self.evaluate_run(
@@ -546,6 +571,11 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(run.criterion_errors, ())
         self.assertIsNotNone(run.evaluation_result)
         self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+        self.assertEqual(
+            run.decisions[0].result.status,
+            CriterionEvaluationStatus.FAIL,
+        )
+        self.assertEqual(run.decisions[0].result.category, IssueCategory.POLICY_VIOLATION)
 
     def test_valid_fail_and_unrelated_error_preserve_incomplete_fail(self) -> None:
         run, _ = self.evaluate_run(
@@ -609,6 +639,15 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(
             tuple(error.criterion for error in run.criterion_errors),
             (self.criteria[1], self.criteria[3]),
+        )
+        self.assertEqual(len(run.decisions), len(self.criteria) - 2)
+        self.assertNotIn(
+            self.criteria[1],
+            tuple(decision.criterion for decision in run.decisions),
+        )
+        self.assertNotIn(
+            self.criteria[3],
+            tuple(decision.criterion for decision in run.decisions),
         )
 
     def test_partial_result_deduplication_remains_stable(self) -> None:

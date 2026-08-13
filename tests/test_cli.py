@@ -195,6 +195,86 @@ class CliTests(unittest.TestCase):
         self.assertIn("category: LANGUAGE_MISMATCH", rendered)
         self.assertIn("evidence: Благодарим за обращение.", rendered)
         self.assertIn("Criterion errors:\nnone", rendered)
+        self.assertNotIn("Criterion decisions:", rendered)
+
+    def test_show_criteria_prints_pass_fail_and_not_applicable_decisions(self) -> None:
+        output = io.StringIO()
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del prompt, schema
+                self.calls += 1
+                if self.calls == 1:
+                    return (
+                        '{"status":"fail","category":"language_mismatch",'
+                        '"severity":"medium","turn_index":3,'
+                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"explanation":"The agent replied in Russian after the switch."}'
+                    )
+                if self.calls == 2:
+                    return (
+                        '{"status":"not_applicable","category":null,"severity":null,'
+                        '"turn_index":null,"evidence":null,"confidence":0.8,'
+                        '"explanation":"The triggering context is absent."}'
+                    )
+                return (
+                    '{"status":"pass","category":null,"severity":null,'
+                    '"turn_index":null,"evidence":null,"confidence":0.9,'
+                    '"explanation":"The criterion passed."}'
+                )
+
+        provider = FakeProvider()
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                result = main(
+                    [
+                        "evaluate-fixture",
+                        "--fixture",
+                        RU_TO_KZ_EVALUATOR_FIXTURE_ID,
+                        "--evaluator",
+                        "criterion",
+                        "--show-criteria",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        self.assertEqual(result, 0)
+        self.assertEqual(rendered.count("\nCriterion\n"), 10)
+        self.assertIn("Criterion decisions:", rendered)
+        self.assertIn("kind: REQUIRED", rendered)
+        self.assertIn("text: respond in Kazakh after the customer switches", rendered)
+        self.assertIn("status: FAIL", rendered)
+        self.assertIn("category: LANGUAGE_MISMATCH", rendered)
+        self.assertIn("severity: MEDIUM", rendered)
+        self.assertIn("turn_index: 3", rendered)
+        self.assertIn("evidence: Благодарим за обращение.", rendered)
+        self.assertIn("status: NOT_APPLICABLE", rendered)
+        self.assertIn("status: PASS", rendered)
+        self.assertIn("confidence: 0.98", rendered)
+        self.assertIn("explanation: The triggering context is absent.", rendered)
+        self.assertIn("attempts: 1", rendered)
+
+    def test_show_criteria_requires_criterion_evaluator(self) -> None:
+        error_output = io.StringIO()
+
+        with redirect_stderr(error_output):
+            result = main(
+                [
+                    "evaluate-fixture",
+                    "--fixture",
+                    CONTROL_EVALUATOR_FIXTURE_ID,
+                    "--show-criteria",
+                ]
+            )
+
+        self.assertEqual(result, 2)
+        self.assertIn(
+            "--show-criteria requires --evaluator criterion",
+            error_output.getvalue(),
+        )
 
     def test_evaluate_fixture_defaults_to_existing_single_shot_evaluator(self) -> None:
         output = io.StringIO()
