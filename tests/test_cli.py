@@ -188,7 +188,7 @@ class CliTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(result, 0)
-        self.assertEqual(len(provider.prompts), 11)
+        self.assertEqual(len(provider.prompts), 10)
         self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
         self.assertIn("verdict: FAIL", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
@@ -255,7 +255,7 @@ class CliTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(result, 1)
-        self.assertEqual(provider.calls, 12)
+        self.assertEqual(provider.calls, 11)
         self.assertEqual(error_output.getvalue(), "")
         self.assertIn(f"Fixture: {RU_TO_KZ_EVALUATOR_FIXTURE_ID}", rendered)
         self.assertIn("verdict: INCONCLUSIVE", rendered)

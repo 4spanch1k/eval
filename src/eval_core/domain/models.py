@@ -6,6 +6,7 @@ from eval_core.domain.enums import (
     AgentKind,
     ConversationEndReason,
     ConversationStatus,
+    CriterionEvaluationStatus,
     CriterionKind,
     EvaluationStatus,
     IssueCategory,
@@ -124,13 +125,14 @@ class KnownBug:
 
 @dataclass(frozen=True, slots=True)
 class AgentSpecification:
-    """Canonical expected agent behavior for future evaluation, not runtime prompting."""
+    """Canonical enforceable behavior plus non-normative business knowledge."""
 
     id: str
     name: str
     role: str
     business_rules: tuple[str, ...]
     supported_languages: tuple[str, ...]
+    knowledge: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in ("id", "name", "role"):
@@ -140,6 +142,8 @@ class AgentSpecification:
             if not values:
                 raise ValueError(f"{field_name} must not be empty")
             object.__setattr__(self, field_name, values)
+        knowledge = tuple(_require_text(item, "knowledge item") for item in self.knowledge)
+        object.__setattr__(self, "knowledge", knowledge)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,7 +305,7 @@ class EvaluationCriterion:
 class CriterionEvaluationResult:
     """Validated result for exactly one atomic evaluation criterion."""
 
-    status: EvaluationStatus
+    status: CriterionEvaluationStatus
     category: IssueCategory | None
     severity: Severity | None
     turn_index: int | None
@@ -310,8 +314,8 @@ class CriterionEvaluationResult:
     explanation: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.status, EvaluationStatus):
-            raise TypeError("status must be an EvaluationStatus")
+        if not isinstance(self.status, CriterionEvaluationStatus):
+            raise TypeError("status must be a CriterionEvaluationStatus")
         if (
             not isinstance(self.confidence, (int, float))
             or isinstance(self.confidence, bool)
@@ -322,9 +326,12 @@ class CriterionEvaluationResult:
         object.__setattr__(self, "explanation", _require_text(self.explanation, "explanation"))
 
         optional_findings = (self.category, self.severity, self.turn_index, self.evidence)
-        if self.status is EvaluationStatus.PASS:
+        if self.status in {
+            CriterionEvaluationStatus.PASS,
+            CriterionEvaluationStatus.NOT_APPLICABLE,
+        }:
             if any(value is not None for value in optional_findings):
-                raise ValueError("a passing criterion must not contain issue fields")
+                raise ValueError("a non-failing criterion must not contain issue fields")
             return
 
         if not isinstance(self.category, IssueCategory):

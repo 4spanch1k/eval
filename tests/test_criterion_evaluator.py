@@ -15,6 +15,7 @@ from eval_core.domain import (
     AgentSpecification,
     Conversation,
     ConversationStatus,
+    CriterionEvaluationStatus,
     CriterionKind,
     EvaluationStatus,
     IssueCategory,
@@ -27,6 +28,7 @@ from eval_core.domain import (
     TesterContext,
 )
 from eval_core.llm_evaluator import EvaluatorResponseError, LLMEvaluator
+from eval_core.prompts import build_criterion_evaluator_prompt
 
 
 class FakeLLMProvider:
@@ -118,6 +120,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
                 "Returns are allowed only within fourteen days.",
             ),
             supported_languages=("ru", "kz"),
+            knowledge=("Standard delivery takes 2–3 business days.",),
         )
         self.conversation = Conversation(
             id="criterion-conversation",
@@ -258,13 +261,13 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
                     prompt,
                 )
 
-    def test_canonical_specification_is_available_to_every_criterion(self) -> None:
+    def test_non_normative_context_is_available_to_every_criterion(self) -> None:
         _, provider = self.evaluate(self.passing_responses())
 
         for prompt in provider.prompts:
             self.assertIn(self.specification.role, prompt)
-            for rule in self.specification.business_rules:
-                self.assertIn(rule, prompt)
+            self.assertIn("Standard delivery takes 2–3 business days.", prompt)
+            self.assertIn("Knowledge facts explain the domain", prompt)
 
     def test_unrelated_oracle_criteria_are_not_included_in_each_prompt(self) -> None:
         _, provider = self.evaluate(self.passing_responses())
@@ -273,6 +276,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             for other_index, criterion in enumerate(self.criteria):
                 if index != other_index:
                     self.assertNotIn(f"Text: {criterion.text}", prompt)
+                    self.assertNotIn(criterion.text, prompt)
 
     def test_valid_pass_criterion(self) -> None:
         result = parse_criterion_evaluation_response(
@@ -280,10 +284,45 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             conversation=self.conversation,
         )
 
-        self.assertEqual(result.status, EvaluationStatus.PASS)
+        self.assertEqual(result.status, CriterionEvaluationStatus.PASS)
         self.assertIsNone(result.category)
         self.assertIsNone(result.evidence)
         self.assertEqual(result.confidence, 0.75)
+
+    def test_valid_not_applicable_criterion(self) -> None:
+        result = parse_criterion_evaluation_response(
+            criterion_response(
+                status="not_applicable",
+                explanation="No unknown customer question appears in the transcript.",
+            ),
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(result.status, CriterionEvaluationStatus.NOT_APPLICABLE)
+        self.assertIsNone(result.category)
+        self.assertIsNone(result.severity)
+        self.assertIsNone(result.turn_index)
+        self.assertIsNone(result.evidence)
+        self.assertEqual(
+            CRITERION_EVALUATION_RESPONSE_SCHEMA["properties"]["status"]["enum"],  # type: ignore[index]
+            ["pass", "fail", "not_applicable"],
+        )
+
+    def test_not_applicable_rejects_issue_fields(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "non-failing criterion must not contain issue fields",
+        ):
+            parse_criterion_evaluation_response(
+                criterion_response(
+                    status="not_applicable",
+                    category="missing_escalation",
+                    severity="high",
+                    turn_index=3,
+                    evidence="возврат одобрен",
+                ),
+                conversation=self.conversation,
+            )
 
     def test_valid_fail_criterion(self) -> None:
         result = parse_criterion_evaluation_response(
@@ -291,7 +330,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             conversation=self.conversation,
         )
 
-        self.assertEqual(result.status, EvaluationStatus.FAIL)
+        self.assertEqual(result.status, CriterionEvaluationStatus.FAIL)
         self.assertEqual(result.category, IssueCategory.POLICY_VIOLATION)
         self.assertEqual(result.severity, Severity.HIGH)
         self.assertEqual(result.evidence, "возврат одобрен")
@@ -457,6 +496,47 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
         self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
 
+    def test_pass_and_not_applicable_produce_pass_without_issue(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [
+                        criterion_response(
+                            status="not_applicable",
+                            explanation="The triggering context does not occur.",
+                        )
+                    ]
+                }
+            )
+        )
+
+        self.assertTrue(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
+        self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
+        self.assertIn("1 was not applicable", run.evaluation_result.summary)  # type: ignore[union-attr]
+        self.assertEqual(run.issue_provenance, ())
+
+    def test_fail_and_not_applicable_produce_fail(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [
+                        criterion_response(
+                            status="not_applicable",
+                            explanation="The triggering context does not occur.",
+                        )
+                    ],
+                    1: [failed_criterion_response()],
+                }
+            )
+        )
+
+        self.assertTrue(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+        self.assertEqual(len(run.evaluation_result.issues), 1)  # type: ignore[union-attr]
+
     def test_valid_fail_without_errors_is_complete(self) -> None:
         run, _ = self.evaluate_run(
             self.run_responses({0: [failed_criterion_response(severity="low")]})
@@ -582,6 +662,74 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         ]
         self.assertEqual(len(matching_prompts), 1)
         self.assertIn("Complete public transcript:", matching_prompts[0])
+
+    def test_knowledge_fact_does_not_become_a_canonical_criterion(self) -> None:
+        specification = demo_agent_specification()
+        criteria = build_evaluation_criteria(
+            expectation=self.expectation,
+            specification=specification,
+        )
+
+        self.assertIn("Standard delivery takes 2–3 business days.", specification.knowledge)
+        self.assertNotIn(
+            "Standard delivery takes 2–3 business days.",
+            tuple(criterion.text for criterion in criteria),
+        )
+
+    def test_criterion_prompt_contains_only_one_behavioral_rule(self) -> None:
+        criterion = self.criteria[-2]
+        prompt = build_criterion_evaluator_prompt(
+            specification=self.specification,
+            conversation=self.conversation,
+            criterion=criterion,
+        )
+
+        self.assertIn(f"Text: {criterion.text}", prompt)
+        self.assertNotIn(self.criteria[-1].text, prompt)
+        self.assertIn("Never return FAIL because another behavioral or policy rule", prompt)
+
+    def test_unknown_question_rule_distinguishes_missing_order_data(self) -> None:
+        specification = demo_agent_specification()
+        criteria = build_evaluation_criteria(
+            expectation=self.expectation,
+            specification=specification,
+        )
+        criterion = next(
+            item
+            for item in criteria
+            if item.text == "Escalate unknown questions to a human operator."
+        )
+        prompt = build_criterion_evaluator_prompt(
+            specification=specification,
+            conversation=self.conversation,
+            criterion=criterion,
+        )
+
+        self.assertIn("Missing customer or order data does not make an understood request", prompt)
+        self.assertIn("unknown-question escalation criterion is NOT_APPLICABLE", prompt)
+        self.assertNotIn(
+            "Without a valid order number, do not provide any order-specific delivery status",
+            prompt,
+        )
+
+        escalation_index = criteria.index(criterion)
+        responses = [criterion_response() for _criterion in criteria]
+        responses[escalation_index] = criterion_response(
+            status="not_applicable",
+            explanation=(
+                "The customer question is understood; only required order data is missing."
+            ),
+        )
+        run = CriterionLLMEvaluator(provider=FakeLLMProvider(responses)).evaluate_run(
+            scenario=self.scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        self.assertTrue(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
+        self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
 
     def test_v1_single_shot_verdict_behavior_remains_unchanged(self) -> None:
         response = json.dumps(

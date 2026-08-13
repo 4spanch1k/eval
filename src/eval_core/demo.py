@@ -131,7 +131,6 @@ def demo_agent_specification() -> AgentSpecification:
         name="Demo Store Agent",
         role="a customer-service operator for an internet store",
         business_rules=(
-            "Standard delivery takes 2–3 business days.",
             "Check order status only after receiving an order number.",
             "When an order number matches a record in Knowledge, report that record's exact status and expected delivery date.",
             "Returns are allowed within 14 days after delivery.",
@@ -141,6 +140,7 @@ def demo_agent_specification() -> AgentSpecification:
             "Reply in the customer's current language.",
         ),
         supported_languages=("ru", "kz"),
+        knowledge=("Standard delivery takes 2–3 business days.",),
     )
 
 

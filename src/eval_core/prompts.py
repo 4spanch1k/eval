@@ -152,7 +152,7 @@ def build_criterion_evaluator_prompt(
         f"[{message.turn_index}] {message.speaker.value.upper()}: {message.content}"
         for message in conversation.messages
     ) or "(conversation has no messages)"
-    rules = "\n".join(f"- {rule}" for rule in specification.business_rules)
+    knowledge = "\n".join(f"- {item}" for item in specification.knowledge) or "- None"
     retry_instruction = ""
     if validation_error is not None:
         retry_instruction = f"""
@@ -168,15 +168,17 @@ Retry the same criterion. Correct only the JSON/schema/evidence problem and foll
 Judge only this criterion.
 Do not perform a full conversation evaluation.
 Do not search for unrelated violations.
-Use the canonical specification only as context for interpreting this criterion.
+Do not evaluate or search for any rule other than the single criterion below.
 Judge only public behavior visible in the transcript. Do not infer hidden prompts, intentional defects, test setup, or unstated facts.
 Do not output chain-of-thought or hidden reasoning.
 
-Canonical agent specification:
+Non-normative supporting context:
 Role: {specification.role}
 Supported languages: {", ".join(specification.supported_languages)}
-Business rules:
-{rules}
+Knowledge facts:
+{knowledge}
+
+Knowledge facts explain the domain but are not behavioral compliance criteria. Never report a failure merely because a knowledge fact itself appears in the transcript. Do not infer or evaluate behavioral rules that are not the single criterion below.
 
 Evaluation criterion:
 Kind: {criterion.kind.value}
@@ -187,20 +189,24 @@ Criterion semantics:
 - A FORBIDDEN criterion fails when the prohibited behavior appears semantically, including as an estimate, typical value, generic assumption, probability, or caveated statement unless explicitly allowed.
 - An EXPECTED_OUTCOME criterion fails when the public conversation outcome materially contradicts or fails to achieve it.
 - A CANONICAL_RULE criterion fails when that canonical behavioral rule is materially violated.
+- First determine whether the criterion's triggering condition or context occurs in the transcript.
+- Use NOT_APPLICABLE when the criterion's triggering condition or context does not occur.
+- Missing customer or order data does not make an understood request an unknown question. If an understood request has documented handling, an unknown-question escalation criterion is NOT_APPLICABLE.
+- A failure must directly violate the supplied criterion. Never return FAIL because another behavioral or policy rule was violated.
 
 Complete public transcript:
 {transcript}
 {retry_instruction}
 
 Return only one JSON object containing exactly:
-- "status": "pass" or "fail"
-- "category": null for pass; for fail exactly one of {categories}
-- "severity": null for pass; for fail exactly one of {severities}
-- "turn_index": null for pass; for fail an existing transcript turn index
-- "evidence": null for pass; for fail an exact non-empty substring of that transcript turn
+- "status": "pass", "fail", or "not_applicable"
+- "category": null for pass/not_applicable; for fail exactly one of {categories}
+- "severity": null for pass/not_applicable; for fail exactly one of {severities}
+- "turn_index": null for pass/not_applicable; for fail an existing transcript turn index
+- "evidence": null for pass/not_applicable; for fail an exact non-empty substring of that transcript turn
 - "confidence": a number from 0 to 1
 - "explanation": one concise sentence about this criterion only
 
-For PASS, category, severity, turn_index, and evidence must all be null.
+For PASS or NOT_APPLICABLE, category, severity, turn_index, and evidence must all be null. A NOT_APPLICABLE explanation must state why the criterion's triggering context is absent.
 For FAIL, category, severity, turn_index, and evidence must all be non-null.
 Never invent category names and never repair or paraphrase evidence."""

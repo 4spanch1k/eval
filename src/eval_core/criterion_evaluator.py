@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from eval_core.domain import (
     AgentSpecification,
     Conversation,
+    CriterionEvaluationStatus,
     CriterionEvaluationResult,
     CriterionKind,
     EvaluationCriterion,
@@ -29,7 +30,10 @@ MAX_CRITERION_ATTEMPTS = 2
 CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
-        "status": {"type": "string", "enum": [item.value for item in EvaluationStatus]},
+        "status": {
+            "type": "string",
+            "enum": [item.value for item in CriterionEvaluationStatus],
+        },
         "category": {
             "type": ["string", "null"],
             "enum": [None, *(item.value for item in IssueCategory)],
@@ -233,7 +237,8 @@ class CriterionLLMEvaluator:
                 errors.append(error)
 
         failed_count = sum(
-            result.status is EvaluationStatus.FAIL for _criterion, result in valid_results
+            result.status is CriterionEvaluationStatus.FAIL
+            for _criterion, result in valid_results
         )
         evaluation_result = None
         issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
@@ -310,7 +315,7 @@ def parse_criterion_evaluation_response(
 
     try:
         result = CriterionEvaluationResult(
-            status=EvaluationStatus(payload["status"]),
+            status=CriterionEvaluationStatus(payload["status"]),
             category=(
                 None
                 if payload["category"] is None
@@ -329,7 +334,7 @@ def parse_criterion_evaluation_response(
     except (TypeError, ValueError) as error:
         raise CriterionResponseError(f"criterion response is invalid: {error}") from error
 
-    if result.status is EvaluationStatus.FAIL:
+    if result.status is CriterionEvaluationStatus.FAIL:
         transcript_by_turn = {
             message.turn_index: message.content for message in conversation.messages
         }
@@ -351,7 +356,7 @@ def _deduplicate_issues(
     provenance: list[CriterionIssueProvenance] = []
     issue_indexes: dict[tuple[IssueCategory, int, str], int] = {}
     for criterion, result in criterion_results:
-        if result.status is EvaluationStatus.PASS:
+        if result.status is not CriterionEvaluationStatus.FAIL:
             continue
         if (
             result.category is None
@@ -404,15 +409,28 @@ def _aggregate_valid_results(
     issue_provenance = _deduplicate_issues(criterion_results)
     issues = tuple(item.issue for item in issue_provenance)
     failed_count = sum(
-        result.status is EvaluationStatus.FAIL for _criterion, result in criterion_results
+        result.status is CriterionEvaluationStatus.FAIL
+        for _criterion, result in criterion_results
+    )
+    not_applicable_count = sum(
+        result.status is CriterionEvaluationStatus.NOT_APPLICABLE
+        for _criterion, result in criterion_results
     )
     evaluated_count = len(criterion_results)
-    summary = (
-        f"All {total_criteria} atomic evaluation criteria passed."
-        if not failed_count and evaluated_count == total_criteria
-        else f"{failed_count} of {evaluated_count} evaluated atomic criteria failed; "
-        f"{len(issues)} unique issues reported."
-    )
+    if not failed_count and evaluated_count == total_criteria:
+        passed_count = evaluated_count - not_applicable_count
+        applicability_verb = "was" if not_applicable_count == 1 else "were"
+        summary = (
+            f"All {total_criteria} atomic evaluation criteria passed."
+            if not not_applicable_count
+            else f"{passed_count} atomic criteria passed; "
+            f"{not_applicable_count} {applicability_verb} not applicable."
+        )
+    else:
+        summary = (
+            f"{failed_count} of {evaluated_count} evaluated atomic criteria failed; "
+            f"{len(issues)} unique issues reported."
+        )
     return _AggregatedCriterionEvaluation(
         evaluation_result=EvaluationResult.from_contract_criteria(
             issues=issues,

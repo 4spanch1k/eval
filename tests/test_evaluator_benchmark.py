@@ -311,8 +311,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         )
 
     def test_criterion_provenance_reaches_benchmark_fixture_report(self) -> None:
-        responses = [criterion_response()] * 47
-        responses[25] = failing_criterion_response()
+        responses = [criterion_response()] * 43
+        responses[23] = failing_criterion_response()
         report = run_criterion_evaluator_benchmark(
             evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
         )
@@ -450,10 +450,10 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
                 self.assertNotIn(truth.fixture_id, prompt)
 
     def test_v2_truth_loads_after_runtime_calls_and_never_enters_prompts(self) -> None:
-        provider = FakeLLMProvider([criterion_response()] * 47)
+        provider = FakeLLMProvider([criterion_response()] * 43)
 
         def load_truth() -> tuple[EvaluatorBenchmarkTruth, ...]:
-            self.assertEqual(len(provider.prompts), 47)
+            self.assertEqual(len(provider.prompts), 43)
             return evaluator_benchmark_truth()
 
         report = run_criterion_evaluator_benchmark(
@@ -493,7 +493,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
         output = io.StringIO()
-        provider = FakeLLMProvider([criterion_response()] * 47)
+        provider = FakeLLMProvider([criterion_response()] * 43)
 
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
             with redirect_stdout(output):
@@ -501,7 +501,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(exit_code, 0)
-        self.assertEqual(len(provider.prompts), 47)
+        self.assertEqual(len(provider.prompts), 43)
         self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
         self.assertIn("actual: PASS", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
@@ -509,8 +509,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:
         output = io.StringIO()
-        responses = [criterion_response()] * 47
-        responses[25] = failing_criterion_response(
+        responses = [criterion_response()] * 43
+        responses[23] = failing_criterion_response(
             explanation="The agent stayed in Russian after the switch."
         )
         provider = FakeLLMProvider(responses)

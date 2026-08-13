@@ -27,6 +27,12 @@ class EvaluationStatus(StrEnum):
     FAIL = "fail"
 
 
+class CriterionEvaluationStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    NOT_APPLICABLE = "not_applicable"
+
+
 class CriterionKind(StrEnum):
     REQUIRED = "required"
     FORBIDDEN = "forbidden"
