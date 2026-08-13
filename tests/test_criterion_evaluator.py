@@ -388,6 +388,48 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(result.issues[0].severity, Severity.LOW)
         self.assertEqual(result.verdict, EvaluationStatus.FAIL)
 
+    def test_provenance_survives_criterion_aggregation(self) -> None:
+        run, _ = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [
+                        failed_criterion_response(
+                            category="language_mismatch",
+                            severity="medium",
+                            evidence="Хорошо, возврат одобрен.",
+                            explanation="The agent did not switch to Kazakh.",
+                        )
+                    ]
+                }
+            )
+        )
+
+        self.assertEqual(len(run.issue_provenance), 1)
+        provenance = run.issue_provenance[0]
+        self.assertEqual(provenance.issue.category, IssueCategory.LANGUAGE_MISMATCH)
+        self.assertEqual(provenance.issue.severity, Severity.MEDIUM)
+        self.assertEqual(provenance.issue.turn_index, 3)
+        self.assertEqual(provenance.issue.evidence, "Хорошо, возврат одобрен.")
+        self.assertEqual(provenance.issue.confidence, 0.9)
+        self.assertEqual(provenance.issue.message, "The agent did not switch to Kazakh.")
+        self.assertEqual(provenance.source_criteria, (self.criteria[0],))
+
+    def test_deduplicated_issue_retains_all_source_criteria(self) -> None:
+        duplicate = failed_criterion_response(explanation="First explanation wins.")
+        run, _ = self.evaluate_run(
+            self.run_responses({0: [duplicate], 1: [duplicate]})
+        )
+
+        self.assertEqual(len(run.issue_provenance), 1)
+        provenance = run.issue_provenance[0]
+        self.assertEqual(provenance.issue.message, "First explanation wins.")
+        self.assertEqual(
+            provenance.source_criteria,
+            (self.criteria[0], self.criteria[1]),
+        )
+        with self.assertRaises(FrozenInstanceError):
+            provenance.source_criteria = ()  # type: ignore[misc]
+
     def test_failed_low_criterion_forces_overall_fail(self) -> None:
         responses = self.passing_responses()
         responses[0] = failed_criterion_response(severity="low")

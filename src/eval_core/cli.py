@@ -289,6 +289,19 @@ def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
         print(f"false negatives: {_format_categories(fixture.false_negatives)}")
         print(f"exact category match: {'yes' if fixture.exact_category_match else 'no'}")
         print(f"result: {'MATCH' if fixture.exact_match else 'MISMATCH'}")
+        if fixture.issue_provenance:
+            print("Issues:")
+            for provenance in fixture.issue_provenance:
+                issue = provenance.issue
+                print(f"- category: {issue.category.name}")
+                print(f"  severity: {issue.severity.name}")
+                print(f"  turn_index: {issue.turn_index}")
+                print(f"  evidence: {issue.evidence}")
+                print(f"  confidence: {issue.confidence:g}")
+                print("  source criteria:")
+                for criterion in provenance.source_criteria:
+                    print(f"  - [{criterion.kind.name}] {criterion.text}")
+                print(f"  explanation: {issue.message}")
     print("\nSummary")
     print(f"fixtures: {len(report.fixtures)}")
     print(f"verdict accuracy: {report.verdict_accuracy:.1%} (conclusive only)")

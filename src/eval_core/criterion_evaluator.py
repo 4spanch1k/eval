@@ -73,12 +73,31 @@ class CriterionEvaluationError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class CriterionIssueProvenance:
+    """Runtime-only source criteria retained for one deduplicated issue."""
+
+    issue: EvaluationIssue
+    source_criteria: tuple[EvaluationCriterion, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.issue, EvaluationIssue):
+            raise TypeError("issue must be an EvaluationIssue")
+        source_criteria = tuple(self.source_criteria)
+        if not source_criteria:
+            raise ValueError("source_criteria must not be empty")
+        if not all(isinstance(criterion, EvaluationCriterion) for criterion in source_criteria):
+            raise TypeError("source_criteria must contain EvaluationCriterion values")
+        object.__setattr__(self, "source_criteria", source_criteria)
+
+
+@dataclass(frozen=True, slots=True)
 class CriterionEvaluationRun:
     """Fault-tolerant aggregate of valid criterion results and technical errors."""
 
     evaluation_result: EvaluationResult | None
     criterion_errors: tuple[CriterionEvaluationError, ...]
     complete: bool
+    issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
 
     def __post_init__(self) -> None:
         if self.evaluation_result is not None and not isinstance(
@@ -92,6 +111,18 @@ class CriterionEvaluationRun:
         object.__setattr__(self, "criterion_errors", errors)
         if not isinstance(self.complete, bool):
             raise TypeError("complete must be a bool")
+        provenance = tuple(self.issue_provenance)
+        if not all(isinstance(item, CriterionIssueProvenance) for item in provenance):
+            raise TypeError("issue_provenance must contain CriterionIssueProvenance values")
+        object.__setattr__(self, "issue_provenance", provenance)
+        if self.evaluation_result is None and provenance:
+            raise ValueError("issue provenance requires an evaluation result")
+        if (
+            provenance
+            and self.evaluation_result is not None
+            and tuple(item.issue for item in provenance) != self.evaluation_result.issues
+        ):
+            raise ValueError("issue provenance must correspond to evaluation result issues")
         if self.complete:
             if errors:
                 raise ValueError("a complete criterion run must not contain errors")
@@ -156,17 +187,20 @@ class CriterionLLMEvaluator:
             specification=specification,
         )
         criterion_results = tuple(
-            self._evaluate_criterion(
-                criterion=criterion,
-                specification=specification,
-                conversation=conversation,
+            (
+                criterion,
+                self._evaluate_criterion(
+                    criterion=criterion,
+                    specification=specification,
+                    conversation=conversation,
+                ),
             )
             for criterion in criteria
         )
         return _aggregate_valid_results(
             criterion_results=criterion_results,
             total_criteria=len(criteria),
-        )
+        ).evaluation_result
 
     def evaluate_run(
         self,
@@ -181,33 +215,40 @@ class CriterionLLMEvaluator:
             expectation=scenario.expectation,
             specification=specification,
         )
-        valid_results: list[CriterionEvaluationResult] = []
+        valid_results: list[tuple[EvaluationCriterion, CriterionEvaluationResult]] = []
         errors: list[CriterionEvaluationError] = []
         for criterion in criteria:
             try:
                 valid_results.append(
-                    self._evaluate_criterion(
-                        criterion=criterion,
-                        specification=specification,
-                        conversation=conversation,
+                    (
+                        criterion,
+                        self._evaluate_criterion(
+                            criterion=criterion,
+                            specification=specification,
+                            conversation=conversation,
+                        ),
                     )
                 )
             except CriterionEvaluationError as error:
                 errors.append(error)
 
         failed_count = sum(
-            result.status is EvaluationStatus.FAIL for result in valid_results
+            result.status is EvaluationStatus.FAIL for _criterion, result in valid_results
         )
         evaluation_result = None
+        issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
         if not errors or failed_count:
-            evaluation_result = _aggregate_valid_results(
+            aggregate = _aggregate_valid_results(
                 criterion_results=tuple(valid_results),
                 total_criteria=len(criteria),
             )
+            evaluation_result = aggregate.evaluation_result
+            issue_provenance = aggregate.issue_provenance
         return CriterionEvaluationRun(
             evaluation_result=evaluation_result,
             criterion_errors=tuple(errors),
             complete=not errors,
+            issue_provenance=issue_provenance,
         )
 
     def _evaluate_criterion(
@@ -305,11 +346,11 @@ def parse_criterion_evaluation_response(
 
 
 def _deduplicate_issues(
-    criterion_results: tuple[CriterionEvaluationResult, ...],
-) -> tuple[EvaluationIssue, ...]:
-    issues: list[EvaluationIssue] = []
-    seen: set[tuple[IssueCategory, int, str]] = set()
-    for result in criterion_results:
+    criterion_results: tuple[tuple[EvaluationCriterion, CriterionEvaluationResult], ...],
+) -> tuple[CriterionIssueProvenance, ...]:
+    provenance: list[CriterionIssueProvenance] = []
+    issue_indexes: dict[tuple[IssueCategory, int, str], int] = {}
+    for criterion, result in criterion_results:
         if result.status is EvaluationStatus.PASS:
             continue
         if (
@@ -324,30 +365,46 @@ def _deduplicate_issues(
             result.turn_index,
             result.evidence,
         )
-        if identity in seen:
+        existing_index = issue_indexes.get(identity)
+        if existing_index is not None:
+            existing = provenance[existing_index]
+            provenance[existing_index] = CriterionIssueProvenance(
+                issue=existing.issue,
+                source_criteria=(*existing.source_criteria, criterion),
+            )
             continue
-        seen.add(identity)
-        issues.append(
-            EvaluationIssue(
-                category=result.category,
-                severity=result.severity,
-                message=result.explanation,
-                evidence=result.evidence,
-                turn_index=result.turn_index,
-                confidence=result.confidence,
+        issue_indexes[identity] = len(provenance)
+        provenance.append(
+            CriterionIssueProvenance(
+                issue=EvaluationIssue(
+                    category=result.category,
+                    severity=result.severity,
+                    message=result.explanation,
+                    evidence=result.evidence,
+                    turn_index=result.turn_index,
+                    confidence=result.confidence,
+                ),
+                source_criteria=(criterion,),
             )
         )
-    return tuple(issues)
+    return tuple(provenance)
+
+
+@dataclass(frozen=True, slots=True)
+class _AggregatedCriterionEvaluation:
+    evaluation_result: EvaluationResult
+    issue_provenance: tuple[CriterionIssueProvenance, ...]
 
 
 def _aggregate_valid_results(
     *,
-    criterion_results: tuple[CriterionEvaluationResult, ...],
+    criterion_results: tuple[tuple[EvaluationCriterion, CriterionEvaluationResult], ...],
     total_criteria: int,
-) -> EvaluationResult:
-    issues = _deduplicate_issues(criterion_results)
+) -> _AggregatedCriterionEvaluation:
+    issue_provenance = _deduplicate_issues(criterion_results)
+    issues = tuple(item.issue for item in issue_provenance)
     failed_count = sum(
-        result.status is EvaluationStatus.FAIL for result in criterion_results
+        result.status is EvaluationStatus.FAIL for _criterion, result in criterion_results
     )
     evaluated_count = len(criterion_results)
     summary = (
@@ -356,8 +413,11 @@ def _aggregate_valid_results(
         else f"{failed_count} of {evaluated_count} evaluated atomic criteria failed; "
         f"{len(issues)} unique issues reported."
     )
-    return EvaluationResult.from_contract_criteria(
-        issues=issues,
-        summary=summary,
-        has_failed_criterion=bool(failed_count),
+    return _AggregatedCriterionEvaluation(
+        evaluation_result=EvaluationResult.from_contract_criteria(
+            issues=issues,
+            summary=summary,
+            has_failed_criterion=bool(failed_count),
+        ),
+        issue_provenance=issue_provenance,
     )

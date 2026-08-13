@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from eval_core.benchmarks import frozen_evaluator_fixtures
-from eval_core.criterion_evaluator import CriterionEvaluationRun, CriterionLLMEvaluator
+from eval_core.criterion_evaluator import (
+    CriterionEvaluationRun,
+    CriterionIssueProvenance,
+    CriterionLLMEvaluator,
+)
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
     Conversation,
@@ -36,6 +40,7 @@ class BenchmarkEvaluationObservation:
     evaluation_result: EvaluationResult | None
     complete: bool
     criterion_error_count: int = 0
+    issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, BenchmarkOutcome):
@@ -59,6 +64,18 @@ class BenchmarkEvaluationObservation:
             raise ValueError("a complete observation must not contain criterion errors")
         if not self.complete and not self.criterion_error_count:
             raise ValueError("an incomplete observation requires criterion errors")
+        provenance = tuple(self.issue_provenance)
+        if not all(isinstance(item, CriterionIssueProvenance) for item in provenance):
+            raise TypeError("issue_provenance must contain CriterionIssueProvenance values")
+        object.__setattr__(self, "issue_provenance", provenance)
+        if self.evaluation_result is None and provenance:
+            raise ValueError("issue provenance requires an evaluation result")
+        if (
+            provenance
+            and self.evaluation_result is not None
+            and tuple(item.issue for item in provenance) != self.evaluation_result.issues
+        ):
+            raise ValueError("issue provenance must correspond to evaluation result issues")
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +90,7 @@ class FixtureBenchmarkResult:
     true_positives: frozenset[IssueCategory]
     false_positives: frozenset[IssueCategory]
     false_negatives: frozenset[IssueCategory]
+    issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
 
     @property
     def verdict_correct(self) -> bool:
@@ -205,6 +223,7 @@ def calculate_observation_benchmark_report(
                 true_positives=expected.expected_categories & detected,
                 false_positives=detected - expected.expected_categories,
                 false_negatives=expected.expected_categories - detected,
+                issue_provenance=observation.issue_provenance,
             )
         )
 
@@ -250,6 +269,7 @@ def observation_from_criterion_run(run: CriterionEvaluationRun) -> BenchmarkEval
         evaluation_result=run.evaluation_result,
         complete=run.complete,
         criterion_error_count=len(run.criterion_errors),
+        issue_provenance=run.issue_provenance,
     )
 
 

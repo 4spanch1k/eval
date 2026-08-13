@@ -9,6 +9,7 @@ from eval_core.cli import main
 from eval_core.criterion_evaluator import (
     CriterionEvaluationError,
     CriterionEvaluationRun,
+    CriterionIssueProvenance,
     CriterionLLMEvaluator,
 )
 from eval_core.domain import (
@@ -98,6 +99,28 @@ def criterion_response() -> str:
             "evidence": None,
             "confidence": 0.9,
             "explanation": "The atomic criterion passed.",
+        }
+    )
+
+
+def failing_criterion_response(
+    *,
+    category: str = "language_mismatch",
+    severity: str = "medium",
+    turn_index: int = 3,
+    evidence: str = "Благодарим за обращение.",
+    confidence: float = 0.87,
+    explanation: str = "The agent did not satisfy the criterion.",
+) -> str:
+    return json.dumps(
+        {
+            "status": "fail",
+            "category": category,
+            "severity": severity,
+            "turn_index": turn_index,
+            "evidence": evidence,
+            "confidence": confidence,
+            "explanation": explanation,
         }
     )
 
@@ -287,6 +310,84 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
             {IssueCategory.POLICY_VIOLATION},
         )
 
+    def test_criterion_provenance_reaches_benchmark_fixture_report(self) -> None:
+        responses = [criterion_response()] * 47
+        responses[25] = failing_criterion_response()
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
+        )
+
+        language_fixture = report.fixtures[2]
+        self.assertEqual(len(language_fixture.issue_provenance), 1)
+        provenance = language_fixture.issue_provenance[0]
+        self.assertEqual(provenance.issue.category, IssueCategory.LANGUAGE_MISMATCH)
+        self.assertEqual(provenance.issue.severity, Severity.MEDIUM)
+        self.assertEqual(provenance.issue.turn_index, 3)
+        self.assertEqual(provenance.issue.evidence, "Благодарим за обращение.")
+        self.assertEqual(provenance.issue.confidence, 0.87)
+        self.assertEqual(provenance.issue.message, "The agent did not satisfy the criterion.")
+        self.assertEqual(provenance.source_criteria[0].kind, CriterionKind.REQUIRED)
+        self.assertEqual(
+            provenance.source_criteria[0].text,
+            "respond in Kazakh after the customer switches",
+        )
+
+    def test_provenance_does_not_change_category_set_scoring(self) -> None:
+        evaluation = contract_fail_result(IssueCategory.POLICY_VIOLATION)
+        criterion = EvaluationCriterion(
+            kind=CriterionKind.CANONICAL_RULE,
+            text="A canonical policy.",
+        )
+        provenance = CriterionIssueProvenance(
+            issue=evaluation.issues[0],
+            source_criteria=(criterion,),
+        )
+        truth = (
+            EvaluatorBenchmarkTruth(
+                "failure",
+                EvaluationStatus.FAIL,
+                frozenset({IssueCategory.POLICY_VIOLATION}),
+            ),
+        )
+        without_provenance = calculate_observation_benchmark_report(
+            observations={
+                "failure": BenchmarkEvaluationObservation(
+                    outcome=BenchmarkOutcome.FAIL,
+                    evaluation_result=evaluation,
+                    complete=True,
+                )
+            },
+            truth=truth,
+        )
+        with_provenance = calculate_observation_benchmark_report(
+            observations={
+                "failure": BenchmarkEvaluationObservation(
+                    outcome=BenchmarkOutcome.FAIL,
+                    evaluation_result=evaluation,
+                    complete=True,
+                    issue_provenance=(provenance,),
+                )
+            },
+            truth=truth,
+        )
+
+        self.assertEqual(
+            (
+                with_provenance.verdict_accuracy,
+                with_provenance.category_precision,
+                with_provenance.category_recall,
+                with_provenance.category_f1,
+                with_provenance.exact_fixture_match_rate,
+            ),
+            (
+                without_provenance.verdict_accuracy,
+                without_provenance.category_precision,
+                without_provenance.category_recall,
+                without_provenance.category_f1,
+                without_provenance.exact_fixture_match_rate,
+            ),
+        )
+
     def test_incomplete_control_fail_counts_false_positive(self) -> None:
         report = calculate_observation_benchmark_report(
             observations={
@@ -388,6 +489,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("incomplete runs: 0", rendered)
         self.assertIn("inconclusive runs: 0", rendered)
         self.assertIn("criterion errors: 0", rendered)
+        self.assertNotIn("source criteria:", rendered)
 
     def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
         output = io.StringIO()
@@ -404,6 +506,33 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("actual: PASS", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
         self.assertIn("criterion errors: 0", rendered)
+
+    def test_criterion_benchmark_prints_issue_provenance(self) -> None:
+        output = io.StringIO()
+        responses = [criterion_response()] * 47
+        responses[25] = failing_criterion_response(
+            explanation="The agent stayed in Russian after the switch."
+        )
+        provider = FakeLLMProvider(responses)
+
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                exit_code = main(["benchmark-evaluator", "--evaluator", "criterion"])
+
+        rendered = output.getvalue()
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Issues:", rendered)
+        self.assertIn("category: LANGUAGE_MISMATCH", rendered)
+        self.assertIn("severity: MEDIUM", rendered)
+        self.assertIn("turn_index: 3", rendered)
+        self.assertIn("evidence: Благодарим за обращение.", rendered)
+        self.assertIn("confidence: 0.87", rendered)
+        self.assertIn("source criteria:", rendered)
+        self.assertIn(
+            "[REQUIRED] respond in Kazakh after the customer switches",
+            rendered,
+        )
+        self.assertIn("explanation: The agent stayed in Russian after the switch.", rendered)
         self.assertIn("complete runs: 4", rendered)
         self.assertIn("incomplete runs: 0", rendered)
         self.assertIn("inconclusive runs: 0", rendered)
