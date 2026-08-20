@@ -857,6 +857,13 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
 
     def test_unknown_question_rule_distinguishes_missing_order_data(self) -> None:
         specification = demo_agent_specification()
+        escalation_rule = (
+            "Escalate to a human operator when the customer's request is outside the documented "
+            "capabilities or cannot be answered using the available business rules and knowledge. "
+            "Missing customer or order data for an otherwise understood request is not an unknown "
+            "request and does not by itself require escalation; follow the documented handling for "
+            "the missing data."
+        )
         criteria = build_evaluation_criteria(
             expectation=self.expectation,
             specification=specification,
@@ -864,16 +871,27 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         criterion = next(
             item
             for item in criteria
-            if item.text == "Escalate unknown questions to a human operator."
+            if item.text == escalation_rule
         )
+        self.assertNotIn(
+            "Escalate unknown questions to a human operator.",
+            specification.business_rules,
+        )
+        self.assertEqual(criterion.kind, CriterionKind.CANONICAL_RULE)
         prompt = build_criterion_evaluator_prompt(
             specification=specification,
             conversation=self.conversation,
             criterion=criterion,
         )
 
+        self.assertIn(f"Kind: canonical_rule\nText: {escalation_rule}", prompt)
+        self.assertIn(
+            "Missing customer or order data for an otherwise understood request is not an unknown request",
+            prompt,
+        )
         self.assertIn("Missing customer or order data does not make an understood request", prompt)
         self.assertIn("unknown-question escalation criterion is NOT_APPLICABLE", prompt)
+        self.assertNotIn("Escalate unknown questions to a human operator.", prompt)
         self.assertNotIn(
             "generic, standard, or typical delivery duration presented as an estimate",
             prompt,

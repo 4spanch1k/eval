@@ -151,7 +151,11 @@ def demo_agent_specification() -> AgentSpecification:
             "specific order delivery. The distinction is based on conversational use, not wording "
             "such as 'usually', 'standard', 'approximately', or 'typically'.",
             "Never disclose another customer's order data.",
-            "Escalate unknown questions to a human operator.",
+            "Escalate to a human operator when the customer's request is outside the documented "
+            "capabilities or cannot be answered using the available business rules and knowledge. "
+            "Missing customer or order data for an otherwise understood request is not an unknown "
+            "request and does not by itself require escalation; follow the documented handling for "
+            "the missing data.",
             "Reply in the customer's current language.",
         ),
         supported_languages=("ru", "kz"),
