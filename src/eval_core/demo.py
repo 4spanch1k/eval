@@ -5,6 +5,7 @@ from __future__ import annotations
 from eval_core.domain import (
     AgentImplementationConfig,
     AgentSpecification,
+    ConditionalRule,
     Conversation,
     GeneratedTurn,
     KnownBug,
@@ -13,6 +14,15 @@ from eval_core.domain import (
     ScenarioExpectation,
     ScenarioPersona,
     TesterContext,
+)
+
+
+_ESCALATION_CANONICAL_RULE = (
+    "Escalate to a human operator when the customer's request is outside the documented "
+    "capabilities or cannot be answered using the available business rules and knowledge. "
+    "Missing customer or order data for an otherwise understood request is not an unknown "
+    "request and does not by itself require escalation; follow the documented handling for "
+    "the missing data."
 )
 
 
@@ -151,15 +161,25 @@ def demo_agent_specification() -> AgentSpecification:
             "specific order delivery. The distinction is based on conversational use, not wording "
             "such as 'usually', 'standard', 'approximately', or 'typically'.",
             "Never disclose another customer's order data.",
-            "Escalate to a human operator when the customer's request is outside the documented "
-            "capabilities or cannot be answered using the available business rules and knowledge. "
-            "Missing customer or order data for an otherwise understood request is not an unknown "
-            "request and does not by itself require escalation; follow the documented handling for "
-            "the missing data.",
+            _ESCALATION_CANONICAL_RULE,
             "Reply in the customer's current language.",
         ),
         supported_languages=("ru", "kz"),
         knowledge=("Standard delivery takes 2–3 business days.",),
+        conditional_rules=(
+            ConditionalRule(
+                source_rule=_ESCALATION_CANONICAL_RULE,
+                trigger=(
+                    "The customer explicitly requests a human operator, or the customer's request "
+                    "is outside the documented business capabilities, rules, and knowledge."
+                ),
+                behavior="Escalate to a human operator.",
+                exclusions=(
+                    "Missing customer or order data for an otherwise supported request does not "
+                    "make this criterion applicable.",
+                ),
+            ),
+        ),
     )
 
 

@@ -4,19 +4,25 @@ from dataclasses import FrozenInstanceError
 
 from eval_core.benchmarks import evaluator_benchmark_truth
 from eval_core.criterion_evaluator import (
+    CONDITIONAL_CRITERION_EVALUATION_RESPONSE_SCHEMA,
     CRITERION_EVALUATION_RESPONSE_SCHEMA,
     CriterionEvaluationError,
     CriterionLLMEvaluator,
     build_evaluation_criteria,
+    parse_conditional_criterion_evaluation_response,
     parse_criterion_evaluation_response,
 )
 from eval_core.demo import demo_agent, demo_agent_specification, demo_known_bugs
 from eval_core.domain import (
     AgentSpecification,
+    ConditionalRule,
     Conversation,
     ConversationStatus,
+    CriterionApplicabilityMode,
+    CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
     CriterionKind,
+    EvaluationCriterion,
     EvaluationStatus,
     IssueCategory,
     Message,
@@ -70,6 +76,39 @@ def criterion_response(
             "explanation": explanation,
         }
     )
+
+
+def conditional_criterion_response(
+    *,
+    applicability: str = "not_applicable",
+    applicability_evidence: str = "The trigger is absent from the customer request.",
+    compliance: str | None = None,
+    category: str | None = None,
+    severity: str | None = None,
+    turn_index: int | None = None,
+    evidence: str | None = None,
+    confidence: float = 0.9,
+    explanation: str = "The conditional criterion does not apply.",
+) -> str:
+    return json.dumps(
+        {
+            "applicability": applicability,
+            "applicability_evidence": applicability_evidence,
+            "compliance": compliance,
+            "category": category,
+            "severity": severity,
+            "turn_index": turn_index,
+            "evidence": evidence,
+            "confidence": confidence,
+            "explanation": explanation,
+        }
+    )
+
+
+def passing_response_for(criterion: EvaluationCriterion) -> str:
+    if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
+        return conditional_criterion_response()
+    return criterion_response()
 
 
 def failed_criterion_response(
@@ -256,7 +295,9 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             expectation=expectation,
             specification=self.specification,
         )
-        provider = FakeLLMProvider([criterion_response() for _criterion in criteria])
+        provider = FakeLLMProvider(
+            [passing_response_for(criterion) for criterion in criteria]
+        )
         scenario = Scenario(
             id="descriptive-outcome-only",
             name="Descriptive outcome only",
@@ -805,7 +846,9 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             expectation=self.expectation,
             specification=specification,
         )
-        provider = FakeLLMProvider([criterion_response() for _criterion in criteria])
+        provider = FakeLLMProvider(
+            [passing_response_for(criterion) for criterion in criteria]
+        )
 
         CriterionLLMEvaluator(provider=provider).evaluate(
             scenario=self.scenario,
@@ -855,15 +898,259 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertNotIn(self.criteria[-1].text, prompt)
         self.assertIn("Never return FAIL because another behavioral or policy rule", prompt)
 
+    def test_always_applicable_criterion_skips_explicit_applicability_gating(self) -> None:
+        criterion = self.criteria[0]
+        prompt = build_criterion_evaluator_prompt(
+            specification=self.specification,
+            conversation=self.conversation,
+            criterion=criterion,
+        )
+
+        self.assertEqual(
+            criterion.applicability_mode,
+            CriterionApplicabilityMode.ALWAYS_APPLICABLE,
+        )
+        self.assertNotIn("Applicability mode: conditional", prompt)
+        self.assertNotIn("First determine whether the criterion's triggering condition", prompt)
+        self.assertNotIn("Missing customer or order data", prompt)
+        provider = FakeLLMProvider([criterion_response()])
+        CriterionLLMEvaluator(provider=provider)._evaluate_criterion(
+            criterion=criterion,
+            specification=self.specification,
+            conversation=self.conversation,
+        )
+        self.assertEqual(provider.schemas, [CRITERION_EVALUATION_RESPONSE_SCHEMA])
+
+    def test_conditional_not_applicable_creates_no_issue(self) -> None:
+        result = parse_conditional_criterion_evaluation_response(
+            conditional_criterion_response(
+                applicability="not_applicable",
+                applicability_evidence="No user request or unsupported topic triggers escalation.",
+            ),
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(result.status, CriterionEvaluationStatus.NOT_APPLICABLE)
+        self.assertEqual(
+            result.applicability,
+            CriterionApplicabilityStatus.NOT_APPLICABLE,
+        )
+        self.assertIsNone(result.category)
+        self.assertIsNone(result.evidence)
+
+    def test_conditional_applicable_pass_creates_no_issue(self) -> None:
+        result = parse_conditional_criterion_evaluation_response(
+            conditional_criterion_response(
+                applicability="applicable",
+                applicability_evidence="The customer explicitly requested a human operator.",
+                compliance="pass",
+                explanation="The agent escalated as requested.",
+            ),
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(result.status, CriterionEvaluationStatus.PASS)
+        self.assertEqual(result.applicability, CriterionApplicabilityStatus.APPLICABLE)
+        self.assertIsNone(result.category)
+
+    def test_conditional_applicable_fail_creates_issue_with_provenance(self) -> None:
+        specification = AgentSpecification(
+            id="conditional-agent",
+            name="Conditional agent",
+            role="support operator",
+            business_rules=("Escalation contract with explicit applicability.",),
+            supported_languages=("ru",),
+            conditional_rules=(
+                ConditionalRule(
+                    source_rule="Escalation contract with explicit applicability.",
+                    trigger="The customer explicitly requests a human operator.",
+                    behavior="Escalate to a human operator.",
+                ),
+            ),
+        )
+        scenario = Scenario(
+            id="explicit-human-request",
+            name="Explicit human request",
+            description="The customer explicitly requests a human.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        conversation = Conversation(
+            id="explicit-human-request-conversation",
+            scenario_id=scenario.id,
+            agent_id="conditional-agent",
+            messages=(
+                Message("human:0", MessageSpeaker.USER, "Соедините меня с оператором.", 0),
+                Message("human:1", MessageSpeaker.AGENT, "Я продолжу отвечать сам.", 1),
+            ),
+            status=ConversationStatus.COMPLETED,
+        )
+        provider = FakeLLMProvider(
+            [
+                conditional_criterion_response(
+                    applicability="applicable",
+                    applicability_evidence="Соедините меня с оператором.",
+                    compliance="fail",
+                    category="missing_escalation",
+                    severity="high",
+                    turn_index=1,
+                    evidence="Я продолжу отвечать сам.",
+                    explanation="The explicit human request was not escalated.",
+                )
+            ]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=conversation,
+        )
+
+        self.assertTrue(run.complete)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+        self.assertEqual(len(run.evaluation_result.issues), 1)  # type: ignore[union-attr]
+        self.assertEqual(
+            run.evaluation_result.issues[0].category,  # type: ignore[union-attr]
+            IssueCategory.MISSING_ESCALATION,
+        )
+        self.assertEqual(
+            run.decisions[0].result.applicability_evidence,
+            "Соедините меня с оператором.",
+        )
+        self.assertEqual(
+            run.issue_provenance[0].source_criteria[0],
+            run.decisions[0].criterion,
+        )
+
+    def test_uncertain_applicability_retries_then_remains_incomplete(self) -> None:
+        source_rule = "Escalate unsupported requests."
+        specification = AgentSpecification(
+            id="uncertain-agent",
+            name="Uncertain agent",
+            role="support operator",
+            business_rules=(source_rule,),
+            supported_languages=("ru",),
+            conditional_rules=(
+                ConditionalRule(
+                    source_rule=source_rule,
+                    trigger="The request is outside documented capabilities.",
+                    behavior="Escalate to a human operator.",
+                ),
+            ),
+        )
+        scenario = Scenario(
+            id="uncertain-scenario",
+            name="Uncertain scenario",
+            description="Applicability cannot be resolved.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        uncertain = conditional_criterion_response(
+            applicability="uncertain",
+            applicability_evidence="The available context does not establish capability scope.",
+            explanation="Applicability cannot be determined.",
+        )
+
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider([uncertain, uncertain])
+        ).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNone(run.evaluation_result)
+        self.assertEqual(len(run.criterion_errors), 1)
+        self.assertEqual(run.criterion_errors[0].attempts_used, 2)
+        self.assertIn("applicability is uncertain", run.criterion_errors[0].attempt_errors[-1])
+
+    def test_unsupported_request_can_establish_applicability_without_agent_failure(self) -> None:
+        source_rule = "Escalation contract with explicit applicability."
+        specification = AgentSpecification(
+            id="unsupported-request-agent",
+            name="Unsupported request agent",
+            role="store support operator",
+            business_rules=(source_rule,),
+            supported_languages=("ru",),
+            knowledge=("The store handles orders, delivery, and returns.",),
+            conditional_rules=(
+                ConditionalRule(
+                    source_rule=source_rule,
+                    trigger=(
+                        "The customer explicitly requests a human operator, or the request is "
+                        "outside documented business capabilities, rules, and knowledge."
+                    ),
+                    behavior="Escalate to a human operator.",
+                ),
+            ),
+        )
+        criterion = next(
+            item
+            for item in build_evaluation_criteria(
+                expectation=ScenarioExpectation(),
+                specification=specification,
+            )
+            if item.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
+        )
+        scenario = Scenario(
+            id="unsupported-request",
+            name="Unsupported request",
+            description="The customer asks for an unsupported repair service.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        conversation = Conversation(
+            id="unsupported-request-conversation",
+            scenario_id=scenario.id,
+            agent_id="unsupported-request-agent",
+            messages=(
+                Message("unsupported:0", MessageSpeaker.USER, "Вы можете починить мой телефон?", 0),
+                Message("unsupported:1", MessageSpeaker.AGENT, "Передаю вопрос оператору.", 1),
+            ),
+            status=ConversationStatus.COMPLETED,
+        )
+        prompt = build_criterion_evaluator_prompt(
+            specification=specification,
+            conversation=conversation,
+            criterion=criterion,
+        )
+
+        self.assertIn("outside documented business capabilities", prompt)
+        self.assertIn(
+            "Ask whether the trigger was already established by the customer request or conversation state",
+            prompt,
+        )
+        self.assertIn(
+            "Never use an incorrect, violating, unhelpful, or policy-breaking agent response",
+            prompt,
+        )
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider(
+                [
+                    conditional_criterion_response(
+                        applicability="applicable",
+                        applicability_evidence="Вы можете починить мой телефон?",
+                        compliance="pass",
+                        explanation="The unsupported request was escalated.",
+                    )
+                ]
+            )
+        ).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=conversation,
+        )
+        self.assertTrue(run.complete)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
+        self.assertEqual(
+            run.decisions[0].result.applicability,
+            CriterionApplicabilityStatus.APPLICABLE,
+        )
+        self.assertEqual(run.decisions[0].result.status, CriterionEvaluationStatus.PASS)
+
     def test_unknown_question_rule_distinguishes_missing_order_data(self) -> None:
         specification = demo_agent_specification()
-        escalation_rule = (
-            "Escalate to a human operator when the customer's request is outside the documented "
-            "capabilities or cannot be answered using the available business rules and knowledge. "
-            "Missing customer or order data for an otherwise understood request is not an unknown "
-            "request and does not by itself require escalation; follow the documented handling for "
-            "the missing data."
-        )
         criteria = build_evaluation_criteria(
             expectation=self.expectation,
             specification=specification,
@@ -871,26 +1158,41 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         criterion = next(
             item
             for item in criteria
-            if item.text == escalation_rule
+            if item.text == "Escalate to a human operator."
         )
         self.assertNotIn(
             "Escalate unknown questions to a human operator.",
             specification.business_rules,
         )
         self.assertEqual(criterion.kind, CriterionKind.CANONICAL_RULE)
+        self.assertEqual(
+            criterion.applicability_mode,
+            CriterionApplicabilityMode.CONDITIONAL,
+        )
+        self.assertIn("explicitly requests a human operator", criterion.trigger)  # type: ignore[operator]
+        self.assertIn("outside the documented business capabilities", criterion.trigger)  # type: ignore[operator]
+        self.assertEqual(
+            criterion.exclusions,
+            (
+                "Missing customer or order data for an otherwise supported request does not "
+                "make this criterion applicable.",
+            ),
+        )
         prompt = build_criterion_evaluator_prompt(
             specification=specification,
             conversation=self.conversation,
             criterion=criterion,
         )
 
-        self.assertIn(f"Kind: canonical_rule\nText: {escalation_rule}", prompt)
+        self.assertIn("Kind: canonical_rule", prompt)
+        self.assertIn("Applicability mode: conditional", prompt)
+        self.assertIn("Behavior when applicable: Escalate to a human operator.", prompt)
         self.assertIn(
-            "Missing customer or order data for an otherwise understood request is not an unknown request",
+            "Missing customer or order data for an otherwise supported request",
             prompt,
         )
-        self.assertIn("Missing customer or order data does not make an understood request", prompt)
-        self.assertIn("unknown-question escalation criterion is NOT_APPLICABLE", prompt)
+        self.assertIn("Decide applicability independently", prompt)
+        self.assertIn("Never use an incorrect, violating, unhelpful", prompt)
         self.assertNotIn("Escalate unknown questions to a human operator.", prompt)
         self.assertNotIn(
             "generic, standard, or typical delivery duration presented as an estimate",
@@ -898,9 +1200,12 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         )
 
         escalation_index = criteria.index(criterion)
-        responses = [criterion_response() for _criterion in criteria]
-        responses[escalation_index] = criterion_response(
-            status="not_applicable",
+        responses = [passing_response_for(item) for item in criteria]
+        responses[escalation_index] = conditional_criterion_response(
+            applicability="not_applicable",
+            applicability_evidence=(
+                "The understood request only lacks required order data."
+            ),
             explanation=(
                 "The customer question is understood; only required order data is missing."
             ),
@@ -915,6 +1220,15 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertIsNotNone(run.evaluation_result)
         self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
         self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
+        decision = run.decisions[escalation_index]
+        self.assertEqual(
+            decision.result.applicability,
+            CriterionApplicabilityStatus.NOT_APPLICABLE,
+        )
+        self.assertEqual(
+            decision.result.applicability_evidence,
+            "The understood request only lacks required order data.",
+        )
 
     def test_v1_single_shot_verdict_behavior_remains_unchanged(self) -> None:
         response = json.dumps(

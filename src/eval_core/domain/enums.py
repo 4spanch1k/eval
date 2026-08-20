@@ -33,6 +33,17 @@ class CriterionEvaluationStatus(StrEnum):
     NOT_APPLICABLE = "not_applicable"
 
 
+class CriterionApplicabilityMode(StrEnum):
+    ALWAYS_APPLICABLE = "always_applicable"
+    CONDITIONAL = "conditional"
+
+
+class CriterionApplicabilityStatus(StrEnum):
+    APPLICABLE = "applicable"
+    NOT_APPLICABLE = "not_applicable"
+    UNCERTAIN = "uncertain"
+
+
 class CriterionKind(StrEnum):
     REQUIRED = "required"
     FORBIDDEN = "forbidden"

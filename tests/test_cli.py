@@ -16,6 +16,22 @@ from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.providers.errors import LLMProviderTransientError
 
 
+def passing_criterion_response(prompt: str) -> str:
+    if "Applicability mode: conditional" in prompt:
+        return (
+            '{"applicability":"not_applicable",'
+            '"applicability_evidence":"The trigger is absent.",'
+            '"compliance":null,"category":null,"severity":null,'
+            '"turn_index":null,"evidence":null,"confidence":0.9,'
+            '"explanation":"The conditional criterion does not apply."}'
+        )
+    return (
+        '{"status":"pass","category":null,"severity":null,'
+        '"turn_index":null,"evidence":null,"confidence":0.9,'
+        '"explanation":"The atomic criterion is satisfied."}'
+    )
+
+
 def criterion_count_for_fixture(fixture_id: str) -> int:
     fixture = frozen_evaluator_fixture_by_id(fixture_id)
     scenario = demo_scenario_by_id(fixture.scenario_id)
@@ -182,11 +198,7 @@ class CliTests(unittest.TestCase):
                         '"evidence":"Благодарим за обращение.","confidence":0.98,'
                         '"explanation":"The agent replied in Russian after the language switch."}'
                     )
-                return (
-                    '{"status":"pass","category":null,"severity":null,'
-                    '"turn_index":null,"evidence":null,"confidence":0.9,'
-                    '"explanation":"The atomic criterion is satisfied."}'
-                )
+                return passing_criterion_response(prompt)
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
@@ -223,7 +235,7 @@ class CliTests(unittest.TestCase):
                 self.calls = 0
 
             def generate_structured(self, *, prompt: str, schema: object) -> str:
-                del prompt, schema
+                del schema
                 self.calls += 1
                 if self.calls == 1:
                     return (
@@ -238,11 +250,7 @@ class CliTests(unittest.TestCase):
                         '"turn_index":null,"evidence":null,"confidence":0.8,'
                         '"explanation":"The triggering context is absent."}'
                     )
-                return (
-                    '{"status":"pass","category":null,"severity":null,'
-                    '"turn_index":null,"evidence":null,"confidence":0.9,'
-                    '"explanation":"The criterion passed."}'
-                )
+                return passing_criterion_response(prompt)
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
@@ -331,15 +339,11 @@ class CliTests(unittest.TestCase):
                 self.calls = 0
 
             def generate_structured(self, *, prompt: str, schema: object) -> str:
-                del prompt, schema
+                del schema
                 self.calls += 1
                 if self.calls <= 2:
                     return "not-json"
-                return (
-                    '{"status":"pass","category":null,"severity":null,'
-                    '"turn_index":null,"evidence":null,"confidence":0.9,'
-                    '"explanation":"The atomic criterion is satisfied."}'
-                )
+                return passing_criterion_response(prompt)
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
@@ -381,15 +385,11 @@ class CliTests(unittest.TestCase):
                 self.calls = 0
 
             def generate_structured(self, *, prompt: str, schema: object) -> str:
-                del prompt, schema
+                del schema
                 self.calls += 1
                 if self.calls <= 2:
                     raise LLMProviderTransientError("DeepSeek request timed out.")
-                return (
-                    '{"status":"pass","category":null,"severity":null,'
-                    '"turn_index":null,"evidence":null,"confidence":0.9,'
-                    '"explanation":"The atomic criterion is satisfied."}'
-                )
+                return passing_criterion_response(prompt)
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
@@ -424,7 +424,7 @@ class CliTests(unittest.TestCase):
                 self.calls = 0
 
             def generate_structured(self, *, prompt: str, schema: object) -> str:
-                del prompt, schema
+                del schema
                 self.calls += 1
                 if self.calls == 1:
                     return (
@@ -435,11 +435,7 @@ class CliTests(unittest.TestCase):
                     )
                 if self.calls in {2, 3}:
                     return "not-json"
-                return (
-                    '{"status":"pass","category":null,"severity":null,'
-                    '"turn_index":null,"evidence":null,"confidence":0.9,'
-                    '"explanation":"The atomic criterion is satisfied."}'
-                )
+                return passing_criterion_response(prompt)
 
         provider = FakeProvider()
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):

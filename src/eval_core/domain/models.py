@@ -6,6 +6,8 @@ from eval_core.domain.enums import (
     AgentKind,
     ConversationEndReason,
     ConversationStatus,
+    CriterionApplicabilityMode,
+    CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
     CriterionKind,
     EvaluationStatus,
@@ -124,6 +126,29 @@ class KnownBug:
 
 
 @dataclass(frozen=True, slots=True)
+class ConditionalRule:
+    """Specification-owned applicability metadata for one canonical rule."""
+
+    source_rule: str
+    trigger: str
+    behavior: str
+    exclusions: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for field_name in ("source_rule", "trigger", "behavior"):
+            object.__setattr__(
+                self,
+                field_name,
+                _require_text(getattr(self, field_name), field_name),
+            )
+        object.__setattr__(
+            self,
+            "exclusions",
+            tuple(_require_text(item, "exclusions item") for item in self.exclusions),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class AgentSpecification:
     """Canonical enforceable behavior plus non-normative business knowledge."""
 
@@ -133,6 +158,7 @@ class AgentSpecification:
     business_rules: tuple[str, ...]
     supported_languages: tuple[str, ...]
     knowledge: tuple[str, ...] = ()
+    conditional_rules: tuple[ConditionalRule, ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in ("id", "name", "role"):
@@ -144,6 +170,16 @@ class AgentSpecification:
             object.__setattr__(self, field_name, values)
         knowledge = tuple(_require_text(item, "knowledge item") for item in self.knowledge)
         object.__setattr__(self, "knowledge", knowledge)
+        conditional_rules = tuple(self.conditional_rules)
+        if not all(isinstance(rule, ConditionalRule) for rule in conditional_rules):
+            raise TypeError("conditional_rules must contain ConditionalRule values")
+        source_rules = tuple(rule.source_rule for rule in conditional_rules)
+        if len(source_rules) != len(set(source_rules)):
+            raise ValueError("conditional_rules must reference unique source rules")
+        missing_rules = tuple(rule for rule in source_rules if rule not in self.business_rules)
+        if missing_rules:
+            raise ValueError("conditional_rules must reference existing business_rules")
+        object.__setattr__(self, "conditional_rules", conditional_rules)
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,11 +330,31 @@ class EvaluationCriterion:
 
     kind: CriterionKind
     text: str
+    applicability_mode: CriterionApplicabilityMode = (
+        CriterionApplicabilityMode.ALWAYS_APPLICABLE
+    )
+    trigger: str | None = None
+    exclusions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, CriterionKind):
             raise TypeError("kind must be a CriterionKind")
         object.__setattr__(self, "text", _require_text(self.text, "text"))
+        if not isinstance(self.applicability_mode, CriterionApplicabilityMode):
+            raise TypeError("applicability_mode must be a CriterionApplicabilityMode")
+        exclusions = tuple(
+            _require_text(item, "exclusions item") for item in self.exclusions
+        )
+        object.__setattr__(self, "exclusions", exclusions)
+        if self.applicability_mode is CriterionApplicabilityMode.ALWAYS_APPLICABLE:
+            if self.trigger is not None or exclusions:
+                raise ValueError(
+                    "an always-applicable criterion must not define trigger or exclusions"
+                )
+            return
+        if self.trigger is None:
+            raise ValueError("a conditional criterion requires a trigger")
+        object.__setattr__(self, "trigger", _require_text(self.trigger, "trigger"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +368,10 @@ class CriterionEvaluationResult:
     evidence: str | None
     confidence: float
     explanation: str
+    applicability: CriterionApplicabilityStatus = (
+        CriterionApplicabilityStatus.APPLICABLE
+    )
+    applicability_evidence: str = "The criterion is always applicable."
 
     def __post_init__(self) -> None:
         if not isinstance(self.status, CriterionEvaluationStatus):
@@ -324,6 +384,25 @@ class CriterionEvaluationResult:
             raise ValueError("confidence must be between 0.0 and 1.0")
         object.__setattr__(self, "confidence", float(self.confidence))
         object.__setattr__(self, "explanation", _require_text(self.explanation, "explanation"))
+        if not isinstance(self.applicability, CriterionApplicabilityStatus):
+            raise TypeError("applicability must be a CriterionApplicabilityStatus")
+        object.__setattr__(
+            self,
+            "applicability_evidence",
+            _require_text(self.applicability_evidence, "applicability_evidence"),
+        )
+        if self.applicability is CriterionApplicabilityStatus.UNCERTAIN:
+            raise ValueError("uncertain applicability is unresolved, not a valid result")
+        if (
+            self.applicability is CriterionApplicabilityStatus.NOT_APPLICABLE
+            and self.status is not CriterionEvaluationStatus.NOT_APPLICABLE
+        ):
+            raise ValueError("not-applicable applicability requires NOT_APPLICABLE status")
+        if (
+            self.applicability is CriterionApplicabilityStatus.APPLICABLE
+            and self.status is CriterionEvaluationStatus.NOT_APPLICABLE
+        ):
+            raise ValueError("applicable criteria require PASS or FAIL compliance")
 
         optional_findings = (self.category, self.severity, self.turn_index, self.evidence)
         if self.status in {

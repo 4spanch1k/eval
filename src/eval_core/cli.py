@@ -280,6 +280,9 @@ def _print_criterion_evaluation_run(
             print("Criterion")
             print(f"kind: {decision.criterion.kind.name}")
             print(f"text: {decision.criterion.text}")
+            print(f"applicability_mode: {decision.criterion.applicability_mode.name}")
+            print(f"applicability: {result.applicability.name}")
+            print(f"applicability_evidence: {result.applicability_evidence}")
             print(f"status: {result.status.name}")
             if result.status is CriterionEvaluationStatus.FAIL:
                 assert result.category is not None

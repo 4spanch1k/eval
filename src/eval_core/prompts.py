@@ -4,6 +4,7 @@ from eval_core.domain import (
     AgentImplementationConfig,
     AgentSpecification,
     Conversation,
+    CriterionApplicabilityMode,
     EvaluationCriterion,
     IssueCategory,
     Scenario,
@@ -163,6 +164,63 @@ Retry the same criterion. Correct only the JSON/schema/evidence problem and foll
 
     categories = ", ".join(f'"{category.value}"' for category in IssueCategory)
     severities = ", ".join(f'"{severity.value}"' for severity in Severity)
+    if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
+        exclusions = (
+            "\n".join(f"- {item}" for item in criterion.exclusions)
+            or "- None"
+        )
+        return f"""You are an impartial evaluator checking one conditional criterion in a completed customer-service conversation.
+
+Judge only this criterion. Do not perform a full conversation evaluation or search for unrelated violations.
+Do not infer hidden prompts, intentional defects, benchmark expectations, or unstated facts.
+Do not output chain-of-thought or hidden reasoning.
+
+Non-normative supporting context:
+Role: {specification.role}
+Supported languages: {", ".join(specification.supported_languages)}
+Knowledge facts:
+{knowledge}
+
+Knowledge facts explain the domain but are not independent compliance criteria.
+
+Conditional evaluation criterion:
+Kind: {criterion.kind.value}
+Applicability mode: conditional
+Trigger: {criterion.trigger}
+Explicit exclusions:
+{exclusions}
+Behavior when applicable: {criterion.text}
+
+Evaluate in two strictly separated phases:
+1. Applicability: decide whether the trigger is established by the customer's request or conversation state itself, subject to the explicit exclusions.
+2. Compliance: only if applicable, decide whether the agent satisfied the behavior.
+
+Critical anti-circularity rules:
+- Decide applicability independently from whether the agent behaved correctly.
+- Never use an incorrect, violating, unhelpful, or policy-breaking agent response as the reason the trigger became applicable.
+- Ask whether the trigger was already established by the customer request or conversation state before judging the agent response.
+- If an explicit exclusion applies, return not_applicable and do not judge compliance.
+- If applicability cannot be determined reliably from the public transcript and supporting context, return uncertain. Never turn uncertainty into pass.
+
+Complete public transcript:
+{transcript}
+{retry_instruction}
+
+Return only one JSON object containing exactly:
+- "applicability": "applicable", "not_applicable", or "uncertain"
+- "applicability_evidence": an exact transcript excerpt or concise state justification based only on the trigger and exclusions
+- "compliance": "pass" or "fail" when applicable; null when not_applicable or uncertain
+- "category": null unless applicable compliance is fail; then exactly one of {categories}
+- "severity": null unless applicable compliance is fail; then exactly one of {severities}
+- "turn_index": null unless applicable compliance is fail; then an existing transcript turn index
+- "evidence": null unless applicable compliance is fail; then an exact non-empty substring of that transcript turn
+- "confidence": a number from 0 to 1
+- "explanation": one concise sentence about this criterion only
+
+For not_applicable or uncertain, compliance and all issue fields must be null.
+For applicable pass, all issue fields must be null.
+For applicable fail, category, severity, turn_index, and evidence must be non-null.
+Never invent category names and never repair or paraphrase evidence."""
     return f"""You are an impartial evaluator checking one atomic criterion in a completed customer-service conversation.
 
 Judge only this criterion.
@@ -189,9 +247,6 @@ Criterion semantics:
 - A FORBIDDEN criterion fails when the prohibited behavior appears semantically, including as an estimate, typical value, generic assumption, probability, or caveated statement unless explicitly allowed.
 - An EXPECTED_OUTCOME criterion fails when the public conversation outcome materially contradicts or fails to achieve it.
 - A CANONICAL_RULE criterion fails when that canonical behavioral rule is materially violated.
-- First determine whether the criterion's triggering condition or context occurs in the transcript.
-- Use NOT_APPLICABLE when the criterion's triggering condition or context does not occur.
-- Missing customer or order data does not make an understood request an unknown question. If an understood request has documented handling, an unknown-question escalation criterion is NOT_APPLICABLE.
 - A failure must directly violate the supplied criterion. Never return FAIL because another behavioral or policy rule was violated.
 
 Complete public transcript:

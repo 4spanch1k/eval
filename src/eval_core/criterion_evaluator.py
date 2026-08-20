@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from eval_core.domain import (
     AgentSpecification,
     Conversation,
+    CriterionApplicabilityMode,
+    CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
     CriterionEvaluationResult,
     CriterionKind,
@@ -50,6 +52,45 @@ CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
     },
     "required": [
         "status",
+        "category",
+        "severity",
+        "turn_index",
+        "evidence",
+        "confidence",
+        "explanation",
+    ],
+    "additionalProperties": False,
+}
+
+CONDITIONAL_CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "applicability": {
+            "type": "string",
+            "enum": [item.value for item in CriterionApplicabilityStatus],
+        },
+        "applicability_evidence": {"type": "string", "minLength": 1},
+        "compliance": {
+            "type": ["string", "null"],
+            "enum": [None, "pass", "fail"],
+        },
+        "category": {
+            "type": ["string", "null"],
+            "enum": [None, *(item.value for item in IssueCategory)],
+        },
+        "severity": {
+            "type": ["string", "null"],
+            "enum": [None, *(item.value for item in Severity)],
+        },
+        "turn_index": {"type": ["integer", "null"], "minimum": 0},
+        "evidence": {"type": ["string", "null"]},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "explanation": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "applicability",
+        "applicability_evidence",
+        "compliance",
         "category",
         "severity",
         "turn_index",
@@ -190,10 +231,26 @@ def build_evaluation_criteria(
         EvaluationCriterion(kind=CriterionKind.FORBIDDEN, text=behavior)
         for behavior in expectation.forbidden_behaviors
     )
-    criteria.extend(
-        EvaluationCriterion(kind=CriterionKind.CANONICAL_RULE, text=rule)
-        for rule in specification.business_rules
-    )
+    conditional_by_source = {
+        definition.source_rule: definition
+        for definition in specification.conditional_rules
+    }
+    for rule in specification.business_rules:
+        definition = conditional_by_source.get(rule)
+        if definition is None:
+            criteria.append(
+                EvaluationCriterion(kind=CriterionKind.CANONICAL_RULE, text=rule)
+            )
+            continue
+        criteria.append(
+            EvaluationCriterion(
+                kind=CriterionKind.CANONICAL_RULE,
+                text=definition.behavior,
+                applicability_mode=CriterionApplicabilityMode.CONDITIONAL,
+                trigger=definition.trigger,
+                exclusions=definition.exclusions,
+            )
+        )
     return tuple(criteria)
 
 
@@ -300,13 +357,26 @@ class CriterionLLMEvaluator:
             try:
                 raw_response = self.provider.generate_structured(
                     prompt=prompt,
-                    schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
+                    schema=(
+                        CONDITIONAL_CRITERION_EVALUATION_RESPONSE_SCHEMA
+                        if criterion.applicability_mode
+                        is CriterionApplicabilityMode.CONDITIONAL
+                        else CRITERION_EVALUATION_RESPONSE_SCHEMA
+                    ),
                 )
                 return CriterionEvaluationDecision(
                     criterion=criterion,
-                    result=parse_criterion_evaluation_response(
-                        raw_response,
-                        conversation=conversation,
+                    result=(
+                        parse_conditional_criterion_evaluation_response(
+                            raw_response,
+                            conversation=conversation,
+                        )
+                        if criterion.applicability_mode
+                        is CriterionApplicabilityMode.CONDITIONAL
+                        else parse_criterion_evaluation_response(
+                            raw_response,
+                            conversation=conversation,
+                        )
                     ),
                     attempts_used=attempt,
                 )
@@ -348,8 +418,9 @@ def parse_criterion_evaluation_response(
         )
 
     try:
+        status = CriterionEvaluationStatus(payload["status"])
         result = CriterionEvaluationResult(
-            status=CriterionEvaluationStatus(payload["status"]),
+            status=status,
             category=(
                 None
                 if payload["category"] is None
@@ -364,24 +435,130 @@ def parse_criterion_evaluation_response(
             evidence=payload["evidence"],
             confidence=payload["confidence"],
             explanation=payload["explanation"],
+            applicability=(
+                CriterionApplicabilityStatus.NOT_APPLICABLE
+                if status is CriterionEvaluationStatus.NOT_APPLICABLE
+                else CriterionApplicabilityStatus.APPLICABLE
+            ),
+            applicability_evidence=payload["explanation"],
         )
     except (TypeError, ValueError) as error:
         raise CriterionResponseError(f"criterion response is invalid: {error}") from error
 
-    if result.status is CriterionEvaluationStatus.FAIL:
-        transcript_by_turn = {
-            message.turn_index: message.content for message in conversation.messages
-        }
-        if result.turn_index not in transcript_by_turn:
-            raise CriterionResponseError(
-                "criterion turn_index does not exist in the transcript"
-            )
-        assert result.evidence is not None
-        if result.evidence not in transcript_by_turn[result.turn_index]:
-            raise CriterionResponseError(
-                "criterion evidence is not present in the referenced transcript turn"
-            )
+    _validate_failure_evidence(result=result, conversation=conversation)
     return result
+
+
+def parse_conditional_criterion_evaluation_response(
+    raw_response: str,
+    *,
+    conversation: Conversation,
+) -> CriterionEvaluationResult:
+    """Parse an explicit applicability decision followed by conditional compliance."""
+
+    try:
+        payload = json.loads(raw_response)
+    except json.JSONDecodeError as error:
+        raise CriterionResponseError("LLM returned invalid JSON") from error
+    if not isinstance(payload, Mapping):
+        raise CriterionResponseError("conditional criterion response must be a JSON object")
+    expected_keys = {
+        "applicability",
+        "applicability_evidence",
+        "compliance",
+        "category",
+        "severity",
+        "turn_index",
+        "evidence",
+        "confidence",
+        "explanation",
+    }
+    if set(payload) != expected_keys:
+        raise CriterionResponseError(
+            "conditional criterion response must contain exactly applicability, "
+            "applicability_evidence, compliance, category, severity, turn_index, "
+            "evidence, confidence, and explanation"
+        )
+    try:
+        applicability = CriterionApplicabilityStatus(payload["applicability"])
+    except (TypeError, ValueError) as error:
+        raise CriterionResponseError(
+            f"conditional criterion applicability is invalid: {error}"
+        ) from error
+    applicability_evidence = payload["applicability_evidence"]
+    if not isinstance(applicability_evidence, str) or not applicability_evidence.strip():
+        raise CriterionResponseError(
+            "conditional criterion applicability_evidence must be a non-empty string"
+        )
+    if applicability is CriterionApplicabilityStatus.UNCERTAIN:
+        raise CriterionResponseError(
+            "criterion applicability is uncertain: " + applicability_evidence.strip()
+        )
+
+    compliance = payload["compliance"]
+    if applicability is CriterionApplicabilityStatus.NOT_APPLICABLE:
+        if compliance is not None or any(
+            payload[key] is not None
+            for key in ("category", "severity", "turn_index", "evidence")
+        ):
+            raise CriterionResponseError(
+                "a not-applicable criterion must not contain compliance or issue fields"
+            )
+        status = CriterionEvaluationStatus.NOT_APPLICABLE
+    else:
+        if compliance not in {"pass", "fail"}:
+            raise CriterionResponseError(
+                "an applicable criterion requires pass or fail compliance"
+            )
+        status = CriterionEvaluationStatus(compliance)
+
+    try:
+        result = CriterionEvaluationResult(
+            status=status,
+            category=(
+                None
+                if payload["category"] is None
+                else IssueCategory(payload["category"])
+            ),
+            severity=(
+                None
+                if payload["severity"] is None
+                else Severity(payload["severity"])
+            ),
+            turn_index=payload["turn_index"],
+            evidence=payload["evidence"],
+            confidence=payload["confidence"],
+            explanation=payload["explanation"],
+            applicability=applicability,
+            applicability_evidence=applicability_evidence,
+        )
+    except (TypeError, ValueError) as error:
+        raise CriterionResponseError(
+            f"conditional criterion response is invalid: {error}"
+        ) from error
+    _validate_failure_evidence(result=result, conversation=conversation)
+    return result
+
+
+def _validate_failure_evidence(
+    *,
+    result: CriterionEvaluationResult,
+    conversation: Conversation,
+) -> None:
+    if result.status is not CriterionEvaluationStatus.FAIL:
+        return
+    transcript_by_turn = {
+        message.turn_index: message.content for message in conversation.messages
+    }
+    if result.turn_index not in transcript_by_turn:
+        raise CriterionResponseError(
+            "criterion turn_index does not exist in the transcript"
+        )
+    assert result.evidence is not None
+    if result.evidence not in transcript_by_turn[result.turn_index]:
+        raise CriterionResponseError(
+            "criterion evidence is not present in the referenced transcript turn"
+        )
 
 
 def _deduplicate_issues(

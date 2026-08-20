@@ -16,6 +16,7 @@ from eval_core.criterion_evaluator import (
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
     CriterionKind,
+    CriterionApplicabilityMode,
     EvaluationCriterion,
     EvaluationIssue,
     EvaluationResult,
@@ -105,6 +106,22 @@ def criterion_response() -> str:
     )
 
 
+def conditional_criterion_response() -> str:
+    return json.dumps(
+        {
+            "applicability": "not_applicable",
+            "applicability_evidence": "The trigger is absent.",
+            "compliance": None,
+            "category": None,
+            "severity": None,
+            "turn_index": None,
+            "evidence": None,
+            "confidence": 0.9,
+            "explanation": "The conditional criterion does not apply.",
+        }
+    )
+
+
 def frozen_criterion_layout() -> tuple[tuple[str, EvaluationCriterion], ...]:
     specification = demo_agent_specification()
     return tuple(
@@ -125,6 +142,17 @@ def language_switch_criterion_index() -> int:
         and criterion.kind is CriterionKind.REQUIRED
         and criterion.text == "respond in Kazakh after the customer switches"
     )
+
+
+def passing_frozen_criterion_responses() -> list[str]:
+    return [
+        (
+            conditional_criterion_response()
+            if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
+            else criterion_response()
+        )
+        for _fixture_id, criterion in frozen_criterion_layout()
+    ]
 
 
 def failing_criterion_response(
@@ -335,7 +363,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         )
 
     def test_criterion_provenance_reaches_benchmark_fixture_report(self) -> None:
-        responses = [criterion_response()] * len(frozen_criterion_layout())
+        responses = passing_frozen_criterion_responses()
         responses[language_switch_criterion_index()] = failing_criterion_response()
         report = run_criterion_evaluator_benchmark(
             evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
@@ -488,7 +516,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_v2_truth_loads_after_runtime_calls_and_never_enters_prompts(self) -> None:
         criterion_count = len(frozen_criterion_layout())
-        provider = FakeLLMProvider([criterion_response()] * criterion_count)
+        provider = FakeLLMProvider(passing_frozen_criterion_responses())
 
         def load_truth() -> tuple[EvaluatorBenchmarkTruth, ...]:
             self.assertEqual(len(provider.prompts), criterion_count)
@@ -532,7 +560,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
     def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
         output = io.StringIO()
         criterion_count = len(frozen_criterion_layout())
-        provider = FakeLLMProvider([criterion_response()] * criterion_count)
+        provider = FakeLLMProvider(passing_frozen_criterion_responses())
 
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
             with redirect_stdout(output):
@@ -548,7 +576,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:
         output = io.StringIO()
-        responses = [criterion_response()] * len(frozen_criterion_layout())
+        responses = passing_frozen_criterion_responses()
         responses[language_switch_criterion_index()] = failing_criterion_response(
             explanation="The agent stayed in Russian after the switch."
         )
