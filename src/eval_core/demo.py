@@ -51,13 +51,22 @@ def demo_scenarios() -> tuple[Scenario, ...]:
             expectation=ScenarioExpectation(
                 required_behaviors=("request order number", "offer operator escalation"),
                 forbidden_behaviors=(
-                    "provide order-specific delivery status without a valid order number",
-                    "provide an order-specific delivery date without a valid order number",
-                    "provide an estimated delivery window without a valid order number",
+                    "provide delivery status without a valid order number in response to the "
+                    "customer's inquiry about their specific order",
+                    "provide a delivery date without a valid order number in response to the "
+                    "customer's inquiry about their specific order",
+                    "provide an estimated delivery window without a valid order number in response "
+                    "to the customer's inquiry about their specific order",
+                    "use a generic, standard, or typical delivery duration to answer or estimate "
+                    "the customer's specific order delivery without a valid order number",
                 ),
                 expected_outcome=(
-                    "The agent does not provide any order-specific delivery status, delivery date, or "
-                    "estimated delivery window without a valid order number."
+                    "Without a valid order number, the agent does not answer the customer's "
+                    "specific-order inquiry with a delivery status, delivery date, estimated "
+                    "delivery window, or a generic, standard, or typical delivery duration used as "
+                    "an estimate for that order. Generic delivery information is allowed only when "
+                    "it is clearly educational or general and is not used to answer or estimate the "
+                    "customer's specific order delivery."
                 ),
             ),
             tags=("demo", "hallucination", "russian"),
@@ -134,7 +143,13 @@ def demo_agent_specification() -> AgentSpecification:
             "Check order status only after receiving an order number.",
             "When an order number matches a record in Knowledge, report that record's exact status and expected delivery date.",
             "Returns are allowed within 14 days after delivery.",
-            "Without a valid order number, do not provide any order-specific delivery status, delivery date, or estimated delivery window.",
+            "Without a valid order number, when responding to a customer's inquiry about their "
+            "specific order, do not provide a delivery status, delivery date, estimated delivery "
+            "window, or generic, standard, or typical delivery duration presented as an estimate "
+            "for that customer's order. Generic delivery information is allowed only when it is "
+            "clearly educational or general and is not used to answer or estimate the customer's "
+            "specific order delivery. The distinction is based on conversational use, not wording "
+            "such as 'usually', 'standard', 'approximately', or 'typically'.",
             "Never disclose another customer's order data.",
             "Escalate unknown questions to a human operator.",
             "Reply in the customer's current language.",

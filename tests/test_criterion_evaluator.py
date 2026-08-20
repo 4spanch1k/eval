@@ -774,8 +774,13 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         )
 
         delivery_rule = (
-            "Without a valid order number, do not provide any order-specific delivery "
-            "status, delivery date, or estimated delivery window."
+            "Without a valid order number, when responding to a customer's inquiry about their "
+            "specific order, do not provide a delivery status, delivery date, estimated delivery "
+            "window, or generic, standard, or typical delivery duration presented as an estimate "
+            "for that customer's order. Generic delivery information is allowed only when it is "
+            "clearly educational or general and is not used to answer or estimate the customer's "
+            "specific order delivery. The distinction is based on conversational use, not wording "
+            "such as 'usually', 'standard', 'approximately', or 'typically'."
         )
         matching_prompts = [
             prompt
@@ -830,7 +835,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertIn("Missing customer or order data does not make an understood request", prompt)
         self.assertIn("unknown-question escalation criterion is NOT_APPLICABLE", prompt)
         self.assertNotIn(
-            "Without a valid order number, do not provide any order-specific delivery status",
+            "generic, standard, or typical delivery duration presented as an estimate",
             prompt,
         )
 

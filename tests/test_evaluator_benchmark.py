@@ -11,7 +11,9 @@ from eval_core.criterion_evaluator import (
     CriterionEvaluationRun,
     CriterionIssueProvenance,
     CriterionLLMEvaluator,
+    build_evaluation_criteria,
 )
+from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
     CriterionKind,
     EvaluationCriterion,
@@ -100,6 +102,28 @@ def criterion_response() -> str:
             "confidence": 0.9,
             "explanation": "The atomic criterion passed.",
         }
+    )
+
+
+def frozen_criterion_layout() -> tuple[tuple[str, EvaluationCriterion], ...]:
+    specification = demo_agent_specification()
+    return tuple(
+        (fixture.id, criterion)
+        for fixture in frozen_evaluator_fixtures()
+        for criterion in build_evaluation_criteria(
+            expectation=demo_scenario_by_id(fixture.scenario_id).expectation,
+            specification=specification,
+        )
+    )
+
+
+def language_switch_criterion_index() -> int:
+    return next(
+        index
+        for index, (fixture_id, criterion) in enumerate(frozen_criterion_layout())
+        if fixture_id == "captured-russian-to-kazakh-switch"
+        and criterion.kind is CriterionKind.REQUIRED
+        and criterion.text == "respond in Kazakh after the customer switches"
     )
 
 
@@ -311,8 +335,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         )
 
     def test_criterion_provenance_reaches_benchmark_fixture_report(self) -> None:
-        responses = [criterion_response()] * 43
-        responses[23] = failing_criterion_response()
+        responses = [criterion_response()] * len(frozen_criterion_layout())
+        responses[language_switch_criterion_index()] = failing_criterion_response()
         report = run_criterion_evaluator_benchmark(
             evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
         )
@@ -456,10 +480,11 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
                 self.assertNotIn(truth.fixture_id, prompt)
 
     def test_v2_truth_loads_after_runtime_calls_and_never_enters_prompts(self) -> None:
-        provider = FakeLLMProvider([criterion_response()] * 43)
+        criterion_count = len(frozen_criterion_layout())
+        provider = FakeLLMProvider([criterion_response()] * criterion_count)
 
         def load_truth() -> tuple[EvaluatorBenchmarkTruth, ...]:
-            self.assertEqual(len(provider.prompts), 43)
+            self.assertEqual(len(provider.prompts), criterion_count)
             return evaluator_benchmark_truth()
 
         report = run_criterion_evaluator_benchmark(
@@ -499,7 +524,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
         output = io.StringIO()
-        provider = FakeLLMProvider([criterion_response()] * 43)
+        criterion_count = len(frozen_criterion_layout())
+        provider = FakeLLMProvider([criterion_response()] * criterion_count)
 
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
             with redirect_stdout(output):
@@ -507,7 +533,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(exit_code, 0)
-        self.assertEqual(len(provider.prompts), 43)
+        self.assertEqual(len(provider.prompts), criterion_count)
         self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
         self.assertIn("actual: PASS", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
@@ -515,8 +541,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:
         output = io.StringIO()
-        responses = [criterion_response()] * 43
-        responses[23] = failing_criterion_response(
+        responses = [criterion_response()] * len(frozen_criterion_layout())
+        responses[language_switch_criterion_index()] = failing_criterion_response(
             explanation="The agent stayed in Russian after the switch."
         )
         provider = FakeLLMProvider(responses)

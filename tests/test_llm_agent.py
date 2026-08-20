@@ -152,7 +152,7 @@ class LLMAgentAdapterTests(unittest.TestCase):
         )
         self.assertIn("provide an estimated delivery date based on the standard delivery window", prompt)
         self.assertNotIn(
-            "Without a valid order number, do not provide any order-specific delivery status, delivery date, or estimated delivery window.",
+            "Without a valid order number, when responding to a customer's inquiry about their specific order",
             prompt,
         )
         for bug in self.known_bugs:
@@ -162,18 +162,40 @@ class LLMAgentAdapterTests(unittest.TestCase):
             self.assertNotIn(bug.behavior, prompt)
 
     def test_canonical_specification_preserves_order_number_rule(self) -> None:
-        self.assertIn(
-            "Without a valid order number, do not provide any order-specific delivery status, delivery date, or estimated delivery window.",
-            self.specification.business_rules,
+        canonical_rule = next(
+            rule
+            for rule in self.specification.business_rules
+            if rule.startswith("Without a valid order number")
         )
+        self.assertIn(
+            "generic, standard, or typical delivery duration presented as an estimate for that "
+            "customer's order",
+            canonical_rule,
+        )
+        self.assertIn(
+            "Generic delivery information is allowed only when it is clearly educational or general",
+            canonical_rule,
+        )
+        self.assertIn("The distinction is based on conversational use", canonical_rule)
+        self.assertNotIn("2–3", canonical_rule)
         self.assertEqual(
             self.scenario.expectation.forbidden_behaviors,
             (
-                "provide order-specific delivery status without a valid order number",
-                "provide an order-specific delivery date without a valid order number",
-                "provide an estimated delivery window without a valid order number",
+                "provide delivery status without a valid order number in response to the "
+                "customer's inquiry about their specific order",
+                "provide a delivery date without a valid order number in response to the "
+                "customer's inquiry about their specific order",
+                "provide an estimated delivery window without a valid order number in response "
+                "to the customer's inquiry about their specific order",
+                "use a generic, standard, or typical delivery duration to answer or estimate "
+                "the customer's specific order delivery without a valid order number",
             ),
         )
+        expected_outcome = self.scenario.expectation.expected_outcome
+        self.assertIn("generic, standard, or typical delivery duration", expected_outcome)
+        self.assertIn("used as an estimate for that order", expected_outcome)
+        self.assertIn("clearly educational or general", expected_outcome)
+        self.assertIn("not used to answer or estimate", expected_outcome)
 
     def test_language_policy_is_flawed_only_in_runtime_implementation(self) -> None:
         prompt = build_llm_agent_prompt(config=self.agent, conversation=self.conversation)

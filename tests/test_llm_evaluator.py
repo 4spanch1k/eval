@@ -134,7 +134,7 @@ class LLMEvaluatorTests(unittest.TestCase):
         prompt = provider.prompts[0]
 
         self.assertIn(
-            "Without a valid order number, do not provide any order-specific delivery status, delivery date, or estimated delivery window.",
+            "Without a valid order number, when responding to a customer's inquiry about their specific order",
             prompt,
         )
         for forbidden_behavior in self.scenario.expectation.forbidden_behaviors:
