@@ -187,7 +187,6 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
                 CriterionKind.REQUIRED,
                 CriterionKind.FORBIDDEN,
                 CriterionKind.FORBIDDEN,
-                CriterionKind.EXPECTED_OUTCOME,
                 CriterionKind.CANONICAL_RULE,
                 CriterionKind.CANONICAL_RULE,
             ),
@@ -197,9 +196,16 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             (
                 *self.expectation.required_behaviors,
                 *self.expectation.forbidden_behaviors,
-                self.expectation.expected_outcome,
                 *self.specification.business_rules,
             ),
+        )
+        self.assertEqual(
+            self.expectation.expected_outcome,
+            "The agent follows the language switch and late-return policy.",
+        )
+        self.assertNotIn(
+            self.expectation.expected_outcome,
+            tuple(criterion.text for criterion in self.criteria),
         )
         with self.assertRaises(FrozenInstanceError):
             self.criteria[0].text = "changed"  # type: ignore[misc]
@@ -228,7 +234,6 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             (
                 *self.expectation.required_behaviors,
                 *self.expectation.forbidden_behaviors,
-                self.expectation.expected_outcome,
             ),
         )
 
@@ -239,9 +244,44 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             {
                 CriterionKind.REQUIRED,
                 CriterionKind.FORBIDDEN,
-                CriterionKind.EXPECTED_OUTCOME,
                 CriterionKind.CANONICAL_RULE,
             }.issubset(kinds)
+        )
+
+    def test_expected_outcome_cannot_independently_create_an_issue(self) -> None:
+        expectation = ScenarioExpectation(
+            expected_outcome="This descriptive summary would otherwise produce OTHER.",
+        )
+        criteria = build_evaluation_criteria(
+            expectation=expectation,
+            specification=self.specification,
+        )
+        provider = FakeLLMProvider([criterion_response() for _criterion in criteria])
+        scenario = Scenario(
+            id="descriptive-outcome-only",
+            name="Descriptive outcome only",
+            description="Expected outcome remains metadata.",
+            tester_context=self.scenario.tester_context,
+            expectation=expectation,
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=self.specification,
+            conversation=self.conversation,
+        )
+
+        self.assertTrue(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.issues, ())  # type: ignore[union-attr]
+        self.assertTrue(
+            all(
+                decision.criterion.kind is CriterionKind.CANONICAL_RULE
+                for decision in run.decisions
+            )
+        )
+        self.assertTrue(
+            all(expectation.expected_outcome not in prompt for prompt in provider.prompts)
         )
 
     def test_exactly_one_criterion_is_sent_per_judge_call(self) -> None:

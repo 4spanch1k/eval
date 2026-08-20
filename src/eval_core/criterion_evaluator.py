@@ -190,13 +190,6 @@ def build_evaluation_criteria(
         EvaluationCriterion(kind=CriterionKind.FORBIDDEN, text=behavior)
         for behavior in expectation.forbidden_behaviors
     )
-    if expectation.expected_outcome:
-        criteria.append(
-            EvaluationCriterion(
-                kind=CriterionKind.EXPECTED_OUTCOME,
-                text=expectation.expected_outcome,
-            )
-        )
     criteria.extend(
         EvaluationCriterion(kind=CriterionKind.CANONICAL_RULE, text=rule)
         for rule in specification.business_rules

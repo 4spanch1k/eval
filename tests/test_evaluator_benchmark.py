@@ -355,7 +355,14 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
             provenance.source_criteria[0].text,
             "respond in Kazakh after the customer switches",
         )
-        self.assertEqual(len(language_fixture.criterion_decisions), 10)
+        expected_decision_count = sum(
+            fixture_id == "captured-russian-to-kazakh-switch"
+            for fixture_id, _criterion in frozen_criterion_layout()
+        )
+        self.assertEqual(
+            len(language_fixture.criterion_decisions),
+            expected_decision_count,
+        )
         self.assertEqual(
             language_fixture.criterion_decisions[0].result.status.value,
             "fail",

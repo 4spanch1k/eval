@@ -8,9 +8,23 @@ from eval_core.benchmarks import (
     RETURN_AFTER_TWENTY_DAYS_FIXTURE_ID,
     RU_TO_KZ_EVALUATOR_FIXTURE_ID,
     STATUS_WITHOUT_ORDER_NUMBER_FIXTURE_ID,
+    frozen_evaluator_fixture_by_id,
 )
 from eval_core.cli import main
+from eval_core.criterion_evaluator import build_evaluation_criteria
+from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.providers.errors import LLMProviderTransientError
+
+
+def criterion_count_for_fixture(fixture_id: str) -> int:
+    fixture = frozen_evaluator_fixture_by_id(fixture_id)
+    scenario = demo_scenario_by_id(fixture.scenario_id)
+    return len(
+        build_evaluation_criteria(
+            expectation=scenario.expectation,
+            specification=demo_agent_specification(),
+        )
+    )
 
 
 class CliTests(unittest.TestCase):
@@ -189,7 +203,10 @@ class CliTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(result, 0)
-        self.assertEqual(len(provider.prompts), 10)
+        self.assertEqual(
+            len(provider.prompts),
+            criterion_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID),
+        )
         self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
         self.assertIn("verdict: FAIL", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
@@ -243,7 +260,10 @@ class CliTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(result, 0)
-        self.assertEqual(rendered.count("\nCriterion\n"), 10)
+        self.assertEqual(
+            rendered.count("\nCriterion\n"),
+            criterion_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID),
+        )
         self.assertIn("Criterion decisions:", rendered)
         self.assertIn("kind: REQUIRED", rendered)
         self.assertIn("text: respond in Kazakh after the customer switches", rendered)
@@ -336,7 +356,10 @@ class CliTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(result, 1)
-        self.assertEqual(provider.calls, 11)
+        self.assertEqual(
+            provider.calls,
+            criterion_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID) + 1,
+        )
         self.assertEqual(error_output.getvalue(), "")
         self.assertIn(f"Fixture: {RU_TO_KZ_EVALUATOR_FIXTURE_ID}", rendered)
         self.assertIn("verdict: INCONCLUSIVE", rendered)
