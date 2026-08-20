@@ -23,6 +23,7 @@ from eval_core.domain import (
 )
 from eval_core.interfaces import LLMProvider
 from eval_core.prompts import build_criterion_evaluator_prompt
+from eval_core.providers.errors import LLMProviderTransientError
 
 
 MAX_CRITERION_ATTEMPTS = 2
@@ -74,6 +75,10 @@ class CriterionEvaluationError(RuntimeError):
             f"criterion {criterion.kind.value!r} could not be evaluated after "
             f"{len(attempt_errors)} attempts: {attempt_errors[-1]}"
         )
+
+    @property
+    def attempts_used(self) -> int:
+        return len(self.attempt_errors)
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,18 +296,19 @@ class CriterionLLMEvaluator:
         conversation: Conversation,
     ) -> CriterionEvaluationDecision:
         errors: list[str] = []
+        validation_error: str | None = None
         for attempt in range(1, MAX_CRITERION_ATTEMPTS + 1):
             prompt = build_criterion_evaluator_prompt(
                 specification=specification,
                 conversation=conversation,
                 criterion=criterion,
-                validation_error=errors[-1] if errors else None,
-            )
-            raw_response = self.provider.generate_structured(
-                prompt=prompt,
-                schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
+                validation_error=validation_error,
             )
             try:
+                raw_response = self.provider.generate_structured(
+                    prompt=prompt,
+                    schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
+                )
                 return CriterionEvaluationDecision(
                     criterion=criterion,
                     result=parse_criterion_evaluation_response(
@@ -311,8 +317,12 @@ class CriterionLLMEvaluator:
                     ),
                     attempts_used=attempt,
                 )
+            except LLMProviderTransientError as error:
+                errors.append(str(error))
+                validation_error = None
             except CriterionResponseError as error:
                 errors.append(str(error))
+                validation_error = str(error)
         raise CriterionEvaluationError(criterion=criterion, attempt_errors=tuple(errors))
 
 

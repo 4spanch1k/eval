@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-
-class LLMConfigurationError(RuntimeError):
-    """Raised before a network call when local LLM configuration is incomplete."""
-
-
-class LLMProviderError(RuntimeError):
-    """Raised when a provider response cannot supply structured text."""
+from eval_core.providers.errors import (
+    LLMConfigurationError,
+    LLMProviderError,
+    LLMProviderTransientError,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,9 +75,17 @@ class DeepSeekProvider:
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 raw_payload = response.read().decode("utf-8")
         except HTTPError as error:
+            if 500 <= error.code < 600:
+                raise LLMProviderTransientError(
+                    f"DeepSeek request temporarily failed with HTTP {error.code}."
+                ) from error
             raise LLMProviderError(f"DeepSeek request failed with HTTP {error.code}.") from error
-        except URLError as error:
-            raise LLMProviderError("DeepSeek request failed: network error.") from error
+        except (TimeoutError, socket.timeout) as error:
+            raise LLMProviderTransientError("DeepSeek request timed out.") from error
+        except (ConnectionError, URLError) as error:
+            raise LLMProviderTransientError(
+                "DeepSeek request temporarily failed: network error."
+            ) from error
 
         try:
             response_payload = json.loads(raw_payload)

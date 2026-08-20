@@ -269,7 +269,7 @@ def _print_criterion_evaluation_run(
     for error in run.criterion_errors:
         print(f"- criterion kind: {error.criterion.kind.name}")
         print(f"  criterion: {error.criterion.text}")
-        print(f"  attempts: {len(error.attempt_errors)}")
+        print(f"  attempts: {error.attempts_used}")
         print(f"  error: {error.attempt_errors[-1]}")
     if show_criteria:
         print("\nCriterion decisions:")

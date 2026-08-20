@@ -10,6 +10,7 @@ from eval_core.benchmarks import (
     STATUS_WITHOUT_ORDER_NUMBER_FIXTURE_ID,
 )
 from eval_core.cli import main
+from eval_core.providers.errors import LLMProviderTransientError
 
 
 class CliTests(unittest.TestCase):
@@ -347,6 +348,50 @@ class CliTests(unittest.TestCase):
         self.assertIn("attempts: 2", rendered)
         self.assertIn("LLM returned invalid JSON", rendered)
         self.assertNotIn("verdict: PASS", rendered)
+
+    def test_transient_provider_timeout_is_printed_without_traceback(self) -> None:
+        output = io.StringIO()
+        error_output = io.StringIO()
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del prompt, schema
+                self.calls += 1
+                if self.calls <= 2:
+                    raise LLMProviderTransientError("DeepSeek request timed out.")
+                return (
+                    '{"status":"pass","category":null,"severity":null,'
+                    '"turn_index":null,"evidence":null,"confidence":0.9,'
+                    '"explanation":"The atomic criterion is satisfied."}'
+                )
+
+        provider = FakeProvider()
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output), redirect_stderr(error_output):
+                result = main(
+                    [
+                        "evaluate-fixture",
+                        "--fixture",
+                        RU_TO_KZ_EVALUATOR_FIXTURE_ID,
+                        "--evaluator",
+                        "criterion",
+                        "--show-criteria",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        self.assertEqual(result, 1)
+        self.assertEqual(error_output.getvalue(), "")
+        self.assertNotIn("Traceback", rendered)
+        self.assertIn("verdict: INCONCLUSIVE", rendered)
+        self.assertIn("completeness: INCOMPLETE", rendered)
+        self.assertIn("Criterion errors:", rendered)
+        self.assertIn("attempts: 2", rendered)
+        self.assertIn("DeepSeek request timed out.", rendered)
+        self.assertIn("Criterion decisions:", rendered)
 
     def test_criterion_cli_preserves_fail_when_another_criterion_errors(self) -> None:
         output = io.StringIO()

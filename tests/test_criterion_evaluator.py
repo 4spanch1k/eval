@@ -29,10 +29,11 @@ from eval_core.domain import (
 )
 from eval_core.llm_evaluator import EvaluatorResponseError, LLMEvaluator
 from eval_core.prompts import build_criterion_evaluator_prompt
+from eval_core.providers.errors import LLMProviderError, LLMProviderTransientError
 
 
 class FakeLLMProvider:
-    def __init__(self, responses: list[str]) -> None:
+    def __init__(self, responses: list[str | Exception]) -> None:
         self.responses = responses
         self.prompts: list[str] = []
         self.schemas: list[object] = []
@@ -42,7 +43,10 @@ class FakeLLMProvider:
         self.schemas.append(schema)
         if not self.responses:
             raise AssertionError("fake provider received more calls than expected")
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 def criterion_response(
@@ -144,7 +148,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             specification=self.specification,
         )
 
-    def evaluate(self, responses: list[str]):
+    def evaluate(self, responses: list[str | Exception]):
         provider = FakeLLMProvider(responses)
         result = CriterionLLMEvaluator(provider=provider).evaluate(
             scenario=self.scenario,
@@ -153,7 +157,7 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         )
         return result, provider
 
-    def evaluate_run(self, responses: list[str]):
+    def evaluate_run(self, responses: list[str | Exception]):
         provider = FakeLLMProvider(responses)
         run = CriterionLLMEvaluator(provider=provider).evaluate_run(
             scenario=self.scenario,
@@ -162,8 +166,11 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         )
         return run, provider
 
-    def run_responses(self, overrides: dict[int, list[str]] | None = None) -> list[str]:
-        responses: list[str] = []
+    def run_responses(
+        self,
+        overrides: dict[int, list[str | Exception]] | None = None,
+    ) -> list[str | Exception]:
+        responses: list[str | Exception] = []
         overrides = overrides or {}
         for index, _criterion in enumerate(self.criteria):
             responses.extend(overrides.get(index, [criterion_response()]))
@@ -377,6 +384,82 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             run.decisions[0].result.status,
             CriterionEvaluationStatus.PASS,
         )
+
+    def test_first_transient_failure_retries_same_criterion_once(self) -> None:
+        run, provider = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [
+                        LLMProviderTransientError("temporary provider failure"),
+                        criterion_response(),
+                    ]
+                }
+            )
+        )
+
+        self.assertTrue(run.complete)
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+        self.assertEqual(provider.prompts[0], provider.prompts[1])
+        self.assertEqual(run.decisions[0].criterion, self.criteria[0])
+        self.assertEqual(run.decisions[0].attempts_used, 2)
+        self.assertEqual(
+            run.decisions[0].result.status,
+            CriterionEvaluationStatus.PASS,
+        )
+
+    def test_two_transient_failures_become_error_and_later_criteria_continue(self) -> None:
+        transient = LLMProviderTransientError("temporary provider failure")
+        run, provider = self.evaluate_run(
+            self.run_responses({0: [transient, transient]})
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNone(run.evaluation_result)
+        self.assertEqual(len(run.criterion_errors), 1)
+        self.assertEqual(run.criterion_errors[0].criterion, self.criteria[0])
+        self.assertEqual(run.criterion_errors[0].attempts_used, 2)
+        self.assertEqual(len(run.criterion_errors[0].attempt_errors), 2)
+        self.assertEqual(len(run.decisions), len(self.criteria) - 1)
+        self.assertEqual(run.decisions[0].criterion, self.criteria[1])
+        self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+
+    def test_valid_issue_survives_unrelated_transient_provider_error(self) -> None:
+        transient = LLMProviderTransientError("temporary provider failure")
+        run, _provider = self.evaluate_run(
+            self.run_responses(
+                {
+                    0: [
+                        failed_criterion_response(
+                            category="language_mismatch",
+                            evidence="Хорошо, возврат одобрен.",
+                        )
+                    ],
+                    1: [transient, transient],
+                }
+            )
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNotNone(run.evaluation_result)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+        self.assertEqual(
+            tuple(issue.category for issue in run.evaluation_result.issues),  # type: ignore[union-attr]
+            (IssueCategory.LANGUAGE_MISMATCH,),
+        )
+        self.assertEqual(run.issue_provenance[0].source_criteria, (self.criteria[0],))
+        self.assertEqual(run.decisions[0].attempts_used, 1)
+
+    def test_permanent_provider_error_is_not_silently_retried(self) -> None:
+        provider = FakeLLMProvider([LLMProviderError("authentication failed")])
+
+        with self.assertRaisesRegex(LLMProviderError, "authentication failed"):
+            CriterionLLMEvaluator(provider=provider).evaluate_run(
+                scenario=self.scenario,
+                specification=self.specification,
+                conversation=self.conversation,
+            )
+
+        self.assertEqual(len(provider.prompts), 1)
 
     def test_two_failed_attempts_produce_explicit_evaluation_error(self) -> None:
         provider = FakeLLMProvider(["not-json", "still-not-json"])
