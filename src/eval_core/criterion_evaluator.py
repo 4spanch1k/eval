@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from eval_core.domain import (
+    AllOf,
     AgentSpecification,
+    AnyOf,
+    ApplicabilityCondition,
+    ApplicabilityConditionResult,
+    ApplicabilityConditionStatus,
+    ConditionRef,
     Conversation,
     CriterionApplicabilityMode,
     CriterionApplicabilityStatus,
@@ -19,12 +25,16 @@ from eval_core.domain import (
     EvaluationResult,
     EvaluationStatus,
     IssueCategory,
+    Not,
     Scenario,
     ScenarioExpectation,
     Severity,
 )
 from eval_core.interfaces import LLMProvider
-from eval_core.prompts import build_criterion_evaluator_prompt
+from eval_core.prompts import (
+    build_applicability_condition_prompt,
+    build_criterion_evaluator_prompt,
+)
 from eval_core.providers.errors import LLMProviderTransientError
 
 
@@ -62,42 +72,18 @@ CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
     "additionalProperties": False,
 }
 
-CONDITIONAL_CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
+APPLICABILITY_CONDITION_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
-        "applicability": {
+        "status": {
             "type": "string",
-            "enum": [item.value for item in CriterionApplicabilityStatus],
+            "enum": [item.value for item in ApplicabilityConditionStatus],
         },
-        "applicability_evidence": {"type": "string", "minLength": 1},
-        "compliance": {
-            "type": ["string", "null"],
-            "enum": [None, "pass", "fail"],
-        },
-        "category": {
-            "type": ["string", "null"],
-            "enum": [None, *(item.value for item in IssueCategory)],
-        },
-        "severity": {
-            "type": ["string", "null"],
-            "enum": [None, *(item.value for item in Severity)],
-        },
-        "turn_index": {"type": ["integer", "null"], "minimum": 0},
         "evidence": {"type": ["string", "null"]},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "explanation": {"type": "string", "minLength": 1},
     },
-    "required": [
-        "applicability",
-        "applicability_evidence",
-        "compliance",
-        "category",
-        "severity",
-        "turn_index",
-        "evidence",
-        "confidence",
-        "explanation",
-    ],
+    "required": ["status", "evidence", "confidence", "explanation"],
     "additionalProperties": False,
 }
 
@@ -109,9 +95,16 @@ class CriterionResponseError(ValueError):
 class CriterionEvaluationError(RuntimeError):
     """Raised when both allowed attempts fail for one atomic criterion."""
 
-    def __init__(self, *, criterion: EvaluationCriterion, attempt_errors: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        attempt_errors: tuple[str, ...],
+        condition_decisions: tuple[ApplicabilityConditionDecision, ...] = (),
+    ) -> None:
         self.criterion = criterion
         self.attempt_errors = attempt_errors
+        self.condition_decisions = tuple(condition_decisions)
         super().__init__(
             f"criterion {criterion.kind.value!r} could not be evaluated after "
             f"{len(attempt_errors)} attempts: {attempt_errors[-1]}"
@@ -119,7 +112,29 @@ class CriterionEvaluationError(RuntimeError):
 
     @property
     def attempts_used(self) -> int:
+        if self.condition_decisions:
+            return max(item.attempts_used for item in self.condition_decisions)
         return len(self.attempt_errors)
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicabilityConditionDecision:
+    """One atomic condition decision retained as runtime provenance."""
+
+    result: ApplicabilityConditionResult
+    attempts_used: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.result, ApplicabilityConditionResult):
+            raise TypeError("result must be an ApplicabilityConditionResult")
+        if (
+            not isinstance(self.attempts_used, int)
+            or isinstance(self.attempts_used, bool)
+            or not 1 <= self.attempts_used <= MAX_CRITERION_ATTEMPTS
+        ):
+            raise ValueError(
+                f"attempts_used must be between 1 and {MAX_CRITERION_ATTEMPTS}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +144,7 @@ class CriterionEvaluationDecision:
     criterion: EvaluationCriterion
     result: CriterionEvaluationResult
     attempts_used: int
+    condition_decisions: tuple[ApplicabilityConditionDecision, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion, EvaluationCriterion):
@@ -143,6 +159,15 @@ class CriterionEvaluationDecision:
             raise ValueError(
                 f"attempts_used must be between 1 and {MAX_CRITERION_ATTEMPTS}"
             )
+        condition_decisions = tuple(self.condition_decisions)
+        if not all(
+            isinstance(item, ApplicabilityConditionDecision)
+            for item in condition_decisions
+        ):
+            raise TypeError(
+                "condition_decisions must contain ApplicabilityConditionDecision values"
+            )
+        object.__setattr__(self, "condition_decisions", condition_decisions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,8 +272,8 @@ def build_evaluation_criteria(
                 kind=CriterionKind.CANONICAL_RULE,
                 text=definition.behavior,
                 applicability_mode=CriterionApplicabilityMode.CONDITIONAL,
-                trigger=definition.trigger,
-                exclusions=definition.exclusions,
+                conditions=definition.conditions,
+                applicability=definition.applicability,
             )
         )
     return tuple(criteria)
@@ -345,6 +370,177 @@ class CriterionLLMEvaluator:
         specification: AgentSpecification,
         conversation: Conversation,
     ) -> CriterionEvaluationDecision:
+        if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
+            return self._evaluate_conditional_criterion(
+                criterion=criterion,
+                specification=specification,
+                conversation=conversation,
+            )
+        result, attempts_used = self._evaluate_compliance(
+            criterion=criterion,
+            specification=specification,
+            conversation=conversation,
+        )
+        return CriterionEvaluationDecision(
+            criterion=criterion,
+            result=result,
+            attempts_used=attempts_used,
+        )
+
+    def _evaluate_conditional_criterion(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        specification: AgentSpecification,
+        conversation: Conversation,
+    ) -> CriterionEvaluationDecision:
+        condition_decisions: list[ApplicabilityConditionDecision] = []
+        errors: list[str] = []
+        for condition in criterion.conditions:
+            try:
+                condition_decisions.append(
+                    self._evaluate_applicability_condition(
+                        criterion=criterion,
+                        condition=condition,
+                        specification=specification,
+                        conversation=conversation,
+                    )
+                )
+            except CriterionEvaluationError as error:
+                condition_decisions.extend(error.condition_decisions)
+                errors.extend(error.attempt_errors)
+                raise CriterionEvaluationError(
+                    criterion=criterion,
+                    attempt_errors=tuple(errors),
+                    condition_decisions=tuple(condition_decisions),
+                ) from error
+
+        assert criterion.applicability is not None
+        status = compose_applicability(
+            expression=criterion.applicability,
+            condition_results=tuple(
+                decision.result for decision in condition_decisions
+            ),
+        )
+        applicability_evidence = _describe_composed_applicability(
+            status=status,
+            decisions=tuple(condition_decisions),
+        )
+        if status is CriterionApplicabilityStatus.UNCERTAIN:
+            raise CriterionEvaluationError(
+                criterion=criterion,
+                attempt_errors=(
+                    "deterministic applicability remains uncertain after atomic condition evaluation",
+                ),
+                condition_decisions=tuple(condition_decisions),
+            )
+        if status is CriterionApplicabilityStatus.NOT_APPLICABLE:
+            confidence = min(
+                decision.result.confidence for decision in condition_decisions
+            )
+            return CriterionEvaluationDecision(
+                criterion=criterion,
+                result=CriterionEvaluationResult(
+                    status=CriterionEvaluationStatus.NOT_APPLICABLE,
+                    category=None,
+                    severity=None,
+                    turn_index=None,
+                    evidence=None,
+                    confidence=confidence,
+                    explanation="The deterministically composed applicability expression is false.",
+                    applicability=CriterionApplicabilityStatus.NOT_APPLICABLE,
+                    applicability_evidence=applicability_evidence,
+                ),
+                attempts_used=max(
+                    decision.attempts_used for decision in condition_decisions
+                ),
+                condition_decisions=tuple(condition_decisions),
+            )
+
+        compliance_criterion = EvaluationCriterion(
+            kind=criterion.kind,
+            text=criterion.text,
+        )
+        result, attempts_used = self._evaluate_compliance(
+            criterion=compliance_criterion,
+            specification=specification,
+            conversation=conversation,
+        )
+        if result.status is CriterionEvaluationStatus.NOT_APPLICABLE:
+            raise CriterionEvaluationError(
+                criterion=criterion,
+                attempt_errors=(
+                    "compliance response cannot be not_applicable after deterministic applicability",
+                ),
+                condition_decisions=tuple(condition_decisions),
+            )
+        return CriterionEvaluationDecision(
+            criterion=criterion,
+            result=replace(
+                result,
+                applicability=CriterionApplicabilityStatus.APPLICABLE,
+                applicability_evidence=applicability_evidence,
+            ),
+            attempts_used=attempts_used,
+            condition_decisions=tuple(condition_decisions),
+        )
+
+    def _evaluate_applicability_condition(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        condition: ApplicabilityCondition,
+        specification: AgentSpecification,
+        conversation: Conversation,
+    ) -> ApplicabilityConditionDecision:
+        errors: list[str] = []
+        validation_error: str | None = None
+        for attempt in range(1, MAX_CRITERION_ATTEMPTS + 1):
+            prompt = build_applicability_condition_prompt(
+                specification=specification,
+                conversation=conversation,
+                condition=condition,
+                validation_error=validation_error,
+            )
+            try:
+                raw_response = self.provider.generate_structured(
+                    prompt=prompt,
+                    schema=APPLICABILITY_CONDITION_RESPONSE_SCHEMA,
+                )
+                result = parse_applicability_condition_response(
+                    raw_response,
+                    condition=condition,
+                    conversation=conversation,
+                )
+                if (
+                    result.status is ApplicabilityConditionStatus.UNCERTAIN
+                    and attempt < MAX_CRITERION_ATTEMPTS
+                ):
+                    errors.append("atomic applicability condition is uncertain")
+                    validation_error = errors[-1]
+                    continue
+                return ApplicabilityConditionDecision(
+                    result=result,
+                    attempts_used=attempt,
+                )
+            except LLMProviderTransientError as error:
+                errors.append(str(error))
+                validation_error = None
+            except CriterionResponseError as error:
+                errors.append(str(error))
+                validation_error = str(error)
+        raise CriterionEvaluationError(
+            criterion=criterion,
+            attempt_errors=tuple(errors),
+        )
+
+    def _evaluate_compliance(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        specification: AgentSpecification,
+        conversation: Conversation,
+    ) -> tuple[CriterionEvaluationResult, int]:
         errors: list[str] = []
         validation_error: str | None = None
         for attempt in range(1, MAX_CRITERION_ATTEMPTS + 1):
@@ -357,28 +553,14 @@ class CriterionLLMEvaluator:
             try:
                 raw_response = self.provider.generate_structured(
                     prompt=prompt,
-                    schema=(
-                        CONDITIONAL_CRITERION_EVALUATION_RESPONSE_SCHEMA
-                        if criterion.applicability_mode
-                        is CriterionApplicabilityMode.CONDITIONAL
-                        else CRITERION_EVALUATION_RESPONSE_SCHEMA
-                    ),
+                    schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
                 )
-                return CriterionEvaluationDecision(
-                    criterion=criterion,
-                    result=(
-                        parse_conditional_criterion_evaluation_response(
-                            raw_response,
-                            conversation=conversation,
-                        )
-                        if criterion.applicability_mode
-                        is CriterionApplicabilityMode.CONDITIONAL
-                        else parse_criterion_evaluation_response(
-                            raw_response,
-                            conversation=conversation,
-                        )
+                return (
+                    parse_criterion_evaluation_response(
+                        raw_response,
+                        conversation=conversation,
                     ),
-                    attempts_used=attempt,
+                    attempt,
                 )
             except LLMProviderTransientError as error:
                 errors.append(str(error))
@@ -386,7 +568,10 @@ class CriterionLLMEvaluator:
             except CriterionResponseError as error:
                 errors.append(str(error))
                 validation_error = str(error)
-        raise CriterionEvaluationError(criterion=criterion, attempt_errors=tuple(errors))
+        raise CriterionEvaluationError(
+            criterion=criterion,
+            attempt_errors=tuple(errors),
+        )
 
 
 def parse_criterion_evaluation_response(
@@ -449,95 +634,105 @@ def parse_criterion_evaluation_response(
     return result
 
 
-def parse_conditional_criterion_evaluation_response(
+def parse_applicability_condition_response(
     raw_response: str,
     *,
+    condition: ApplicabilityCondition,
     conversation: Conversation,
-) -> CriterionEvaluationResult:
-    """Parse an explicit applicability decision followed by conditional compliance."""
+) -> ApplicabilityConditionResult:
+    """Parse one condition decision without allowing agent-side trigger evidence."""
 
     try:
         payload = json.loads(raw_response)
     except json.JSONDecodeError as error:
         raise CriterionResponseError("LLM returned invalid JSON") from error
     if not isinstance(payload, Mapping):
-        raise CriterionResponseError("conditional criterion response must be a JSON object")
-    expected_keys = {
-        "applicability",
-        "applicability_evidence",
-        "compliance",
-        "category",
-        "severity",
-        "turn_index",
-        "evidence",
-        "confidence",
-        "explanation",
-    }
+        raise CriterionResponseError("applicability condition response must be a JSON object")
+    expected_keys = {"status", "evidence", "confidence", "explanation"}
     if set(payload) != expected_keys:
         raise CriterionResponseError(
-            "conditional criterion response must contain exactly applicability, "
-            "applicability_evidence, compliance, category, severity, turn_index, "
-            "evidence, confidence, and explanation"
+            "applicability condition response must contain exactly status, evidence, "
+            "confidence, and explanation"
         )
     try:
-        applicability = CriterionApplicabilityStatus(payload["applicability"])
-    except (TypeError, ValueError) as error:
-        raise CriterionResponseError(
-            f"conditional criterion applicability is invalid: {error}"
-        ) from error
-    applicability_evidence = payload["applicability_evidence"]
-    if not isinstance(applicability_evidence, str) or not applicability_evidence.strip():
-        raise CriterionResponseError(
-            "conditional criterion applicability_evidence must be a non-empty string"
-        )
-    if applicability is CriterionApplicabilityStatus.UNCERTAIN:
-        raise CriterionResponseError(
-            "criterion applicability is uncertain: " + applicability_evidence.strip()
-        )
-
-    compliance = payload["compliance"]
-    if applicability is CriterionApplicabilityStatus.NOT_APPLICABLE:
-        if compliance is not None or any(
-            payload[key] is not None
-            for key in ("category", "severity", "turn_index", "evidence")
-        ):
-            raise CriterionResponseError(
-                "a not-applicable criterion must not contain compliance or issue fields"
-            )
-        status = CriterionEvaluationStatus.NOT_APPLICABLE
-    else:
-        if compliance not in {"pass", "fail"}:
-            raise CriterionResponseError(
-                "an applicable criterion requires pass or fail compliance"
-            )
-        status = CriterionEvaluationStatus(compliance)
-
-    try:
-        result = CriterionEvaluationResult(
-            status=status,
-            category=(
-                None
-                if payload["category"] is None
-                else IssueCategory(payload["category"])
-            ),
-            severity=(
-                None
-                if payload["severity"] is None
-                else Severity(payload["severity"])
-            ),
-            turn_index=payload["turn_index"],
+        result = ApplicabilityConditionResult(
+            condition=condition,
+            status=ApplicabilityConditionStatus(payload["status"]),
             evidence=payload["evidence"],
             confidence=payload["confidence"],
             explanation=payload["explanation"],
-            applicability=applicability,
-            applicability_evidence=applicability_evidence,
         )
     except (TypeError, ValueError) as error:
         raise CriterionResponseError(
-            f"conditional criterion response is invalid: {error}"
+            f"applicability condition response is invalid: {error}"
         ) from error
-    _validate_failure_evidence(result=result, conversation=conversation)
+    if result.evidence is not None:
+        customer_messages = tuple(
+            message.content
+            for message in conversation.messages
+            if message.speaker.value == "user"
+        )
+        if not any(result.evidence in content for content in customer_messages):
+            raise CriterionResponseError(
+                "applicability evidence must be present in a customer transcript turn"
+            )
     return result
+
+
+def compose_applicability(
+    *,
+    expression: ConditionRef | AnyOf | AllOf | Not,
+    condition_results: tuple[ApplicabilityConditionResult, ...],
+) -> CriterionApplicabilityStatus:
+    """Evaluate an applicability expression using deterministic three-valued logic."""
+
+    statuses = {result.condition.id: result.status for result in condition_results}
+
+    def evaluate(node: ConditionRef | AnyOf | AllOf | Not) -> bool | None:
+        if isinstance(node, ConditionRef):
+            try:
+                status = statuses[node.condition_id]
+            except KeyError as error:
+                raise ValueError(
+                    f"missing result for applicability condition {node.condition_id!r}"
+                ) from error
+            if status is ApplicabilityConditionStatus.PRESENT:
+                return True
+            if status is ApplicabilityConditionStatus.ABSENT:
+                return False
+            return None
+        if isinstance(node, Not):
+            value = evaluate(node.operand)
+            return None if value is None else not value
+        values = tuple(evaluate(operand) for operand in node.operands)
+        if isinstance(node, AllOf):
+            if False in values:
+                return False
+            return None if None in values else True
+        if isinstance(node, AnyOf):
+            if True in values:
+                return True
+            return None if None in values else False
+        raise TypeError("unsupported applicability expression node")
+
+    composed = evaluate(expression)
+    if composed is True:
+        return CriterionApplicabilityStatus.APPLICABLE
+    if composed is False:
+        return CriterionApplicabilityStatus.NOT_APPLICABLE
+    return CriterionApplicabilityStatus.UNCERTAIN
+
+
+def _describe_composed_applicability(
+    *,
+    status: CriterionApplicabilityStatus,
+    decisions: tuple[ApplicabilityConditionDecision, ...],
+) -> str:
+    conditions = ", ".join(
+        f"{decision.result.condition.id}={decision.result.status.value}"
+        for decision in decisions
+    )
+    return f"Deterministic composition resolved {status.value}: {conditions}."
 
 
 def _validate_failure_evidence(

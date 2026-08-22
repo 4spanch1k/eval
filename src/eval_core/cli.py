@@ -271,6 +271,15 @@ def _print_criterion_evaluation_run(
         print(f"  criterion: {error.criterion.text}")
         print(f"  attempts: {error.attempts_used}")
         print(f"  error: {error.attempt_errors[-1]}")
+        for condition_decision in error.condition_decisions:
+            condition = condition_decision.result
+            print(f"  condition: {condition.condition.id}")
+            print(f"    text: {condition.condition.description}")
+            print(f"    status: {condition.status.name}")
+            print(f"    evidence: {condition.evidence or 'none'}")
+            print(f"    confidence: {condition.confidence:g}")
+            print(f"    explanation: {condition.explanation}")
+            print(f"    attempts: {condition_decision.attempts_used}")
     if show_criteria:
         print("\nCriterion decisions:")
         if not run.decisions:
@@ -283,6 +292,16 @@ def _print_criterion_evaluation_run(
             print(f"applicability_mode: {decision.criterion.applicability_mode.name}")
             print(f"applicability: {result.applicability.name}")
             print(f"applicability_evidence: {result.applicability_evidence}")
+            for condition_decision in decision.condition_decisions:
+                condition = condition_decision.result
+                print("applicability_condition:")
+                print(f"  id: {condition.condition.id}")
+                print(f"  text: {condition.condition.description}")
+                print(f"  status: {condition.status.name}")
+                print(f"  evidence: {condition.evidence or 'none'}")
+                print(f"  confidence: {condition.confidence:g}")
+                print(f"  explanation: {condition.explanation}")
+                print(f"  attempts: {condition_decision.attempts_used}")
             print(f"status: {result.status.name}")
             if result.status is CriterionEvaluationStatus.FAIL:
                 assert result.category is not None

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import InitVar, dataclass, replace
 
 from eval_core.domain.enums import (
+    ApplicabilityConditionStatus,
     AgentKind,
     ConversationEndReason,
     ConversationStatus,
@@ -126,26 +127,105 @@ class KnownBug:
 
 
 @dataclass(frozen=True, slots=True)
+class ApplicabilityCondition:
+    """One semantic fact used to determine a conditional rule's applicability."""
+
+    id: str
+    description: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", _require_text(self.id, "id"))
+        object.__setattr__(
+            self,
+            "description",
+            _require_text(self.description, "description"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ConditionRef:
+    condition_id: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "condition_id",
+            _require_text(self.condition_id, "condition_id"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AnyOf:
+    operands: tuple[ApplicabilityExpression, ...]
+
+    def __post_init__(self) -> None:
+        operands = tuple(self.operands)
+        if not operands:
+            raise ValueError("AnyOf operands must not be empty")
+        object.__setattr__(self, "operands", operands)
+
+
+@dataclass(frozen=True, slots=True)
+class AllOf:
+    operands: tuple[ApplicabilityExpression, ...]
+
+    def __post_init__(self) -> None:
+        operands = tuple(self.operands)
+        if not operands:
+            raise ValueError("AllOf operands must not be empty")
+        object.__setattr__(self, "operands", operands)
+
+
+@dataclass(frozen=True, slots=True)
+class Not:
+    operand: ApplicabilityExpression
+
+
+ApplicabilityExpression = ConditionRef | AnyOf | AllOf | Not
+
+
+def _condition_references(expression: ApplicabilityExpression) -> tuple[str, ...]:
+    if isinstance(expression, ConditionRef):
+        return (expression.condition_id,)
+    if isinstance(expression, Not):
+        return _condition_references(expression.operand)
+    if isinstance(expression, (AnyOf, AllOf)):
+        return tuple(
+            reference
+            for operand in expression.operands
+            for reference in _condition_references(operand)
+        )
+    raise TypeError("applicability expression contains an unsupported node")
+
+
+@dataclass(frozen=True, slots=True)
 class ConditionalRule:
     """Specification-owned applicability metadata for one canonical rule."""
 
     source_rule: str
-    trigger: str
     behavior: str
-    exclusions: tuple[str, ...] = ()
+    conditions: tuple[ApplicabilityCondition, ...]
+    applicability: ApplicabilityExpression
 
     def __post_init__(self) -> None:
-        for field_name in ("source_rule", "trigger", "behavior"):
+        for field_name in ("source_rule", "behavior"):
             object.__setattr__(
                 self,
                 field_name,
                 _require_text(getattr(self, field_name), field_name),
             )
-        object.__setattr__(
-            self,
-            "exclusions",
-            tuple(_require_text(item, "exclusions item") for item in self.exclusions),
-        )
+        conditions = tuple(self.conditions)
+        if not conditions:
+            raise ValueError("conditions must not be empty")
+        if not all(isinstance(item, ApplicabilityCondition) for item in conditions):
+            raise TypeError("conditions must contain ApplicabilityCondition values")
+        condition_ids = tuple(item.id for item in conditions)
+        if len(condition_ids) != len(set(condition_ids)):
+            raise ValueError("condition ids must be unique")
+        references = _condition_references(self.applicability)
+        if not references or set(references) - set(condition_ids):
+            raise ValueError("applicability must reference only declared conditions")
+        object.__setattr__(self, "conditions", conditions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,8 +413,8 @@ class EvaluationCriterion:
     applicability_mode: CriterionApplicabilityMode = (
         CriterionApplicabilityMode.ALWAYS_APPLICABLE
     )
-    trigger: str | None = None
-    exclusions: tuple[str, ...] = ()
+    conditions: tuple[ApplicabilityCondition, ...] = ()
+    applicability: ApplicabilityExpression | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, CriterionKind):
@@ -342,19 +422,49 @@ class EvaluationCriterion:
         object.__setattr__(self, "text", _require_text(self.text, "text"))
         if not isinstance(self.applicability_mode, CriterionApplicabilityMode):
             raise TypeError("applicability_mode must be a CriterionApplicabilityMode")
-        exclusions = tuple(
-            _require_text(item, "exclusions item") for item in self.exclusions
-        )
-        object.__setattr__(self, "exclusions", exclusions)
+        conditions = tuple(self.conditions)
+        if not all(isinstance(item, ApplicabilityCondition) for item in conditions):
+            raise TypeError("conditions must contain ApplicabilityCondition values")
+        object.__setattr__(self, "conditions", conditions)
         if self.applicability_mode is CriterionApplicabilityMode.ALWAYS_APPLICABLE:
-            if self.trigger is not None or exclusions:
+            if self.applicability is not None or conditions:
                 raise ValueError(
-                    "an always-applicable criterion must not define trigger or exclusions"
+                    "an always-applicable criterion must not define applicability conditions"
                 )
             return
-        if self.trigger is None:
-            raise ValueError("a conditional criterion requires a trigger")
-        object.__setattr__(self, "trigger", _require_text(self.trigger, "trigger"))
+        if self.applicability is None or not conditions:
+            raise ValueError("a conditional criterion requires conditions and applicability")
+        condition_ids = {item.id for item in conditions}
+        references = _condition_references(self.applicability)
+        if not references or set(references) - condition_ids:
+            raise ValueError("applicability must reference only declared conditions")
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicabilityConditionResult:
+    """Validated LLM decision for one atomic applicability condition."""
+
+    condition: ApplicabilityCondition
+    status: ApplicabilityConditionStatus
+    evidence: str | None
+    confidence: float
+    explanation: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.condition, ApplicabilityCondition):
+            raise TypeError("condition must be an ApplicabilityCondition")
+        if not isinstance(self.status, ApplicabilityConditionStatus):
+            raise TypeError("status must be an ApplicabilityConditionStatus")
+        if self.evidence is not None:
+            object.__setattr__(self, "evidence", _require_text(self.evidence, "evidence"))
+        if (
+            not isinstance(self.confidence, (int, float))
+            or isinstance(self.confidence, bool)
+            or not 0.0 <= self.confidence <= 1.0
+        ):
+            raise ValueError("confidence must be between 0.0 and 1.0")
+        object.__setattr__(self, "confidence", float(self.confidence))
+        object.__setattr__(self, "explanation", _require_text(self.explanation, "explanation"))
 
 
 @dataclass(frozen=True, slots=True)

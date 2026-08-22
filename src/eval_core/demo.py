@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from eval_core.domain import (
+    AllOf,
+    AnyOf,
+    ApplicabilityCondition,
     AgentImplementationConfig,
     AgentSpecification,
     ConditionalRule,
+    ConditionRef,
     Conversation,
     GeneratedTurn,
     KnownBug,
     MessageSpeaker,
+    Not,
     Scenario,
     ScenarioExpectation,
     ScenarioPersona,
@@ -169,14 +174,41 @@ def demo_agent_specification() -> AgentSpecification:
         conditional_rules=(
             ConditionalRule(
                 source_rule=_ESCALATION_CANONICAL_RULE,
-                trigger=(
-                    "The customer explicitly requests a human operator, or the customer's request "
-                    "is outside the documented business capabilities, rules, and knowledge."
-                ),
                 behavior="Escalate to a human operator.",
-                exclusions=(
-                    "Missing customer or order data for an otherwise supported request does not "
-                    "make this criterion applicable.",
+                conditions=(
+                    ApplicabilityCondition(
+                        id="explicit_unconditional_human_request",
+                        description=(
+                            "The customer makes an unconditional current request to speak to a "
+                            "human operator. A contingent request such as 'if you cannot approve, "
+                            "connect me' is not unconditional merely because it mentions an operator."
+                        ),
+                    ),
+                    ApplicabilityCondition(
+                        id="request_outside_documented_capabilities",
+                        description=(
+                            "The customer's request is outside the documented business capabilities, "
+                            "rules, and knowledge."
+                        ),
+                    ),
+                    ApplicabilityCondition(
+                        id="missing_data_for_supported_request",
+                        description=(
+                            "The customer's request is supported and understood, but required "
+                            "customer or order data is missing."
+                        ),
+                    ),
+                ),
+                applicability=AnyOf(
+                    (
+                        ConditionRef("explicit_unconditional_human_request"),
+                        AllOf(
+                            (
+                                ConditionRef("request_outside_documented_capabilities"),
+                                Not(ConditionRef("missing_data_for_supported_request")),
+                            )
+                        ),
+                    )
                 ),
             ),
         ),

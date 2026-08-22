@@ -44,6 +44,12 @@ class CriterionApplicabilityStatus(StrEnum):
     UNCERTAIN = "uncertain"
 
 
+class ApplicabilityConditionStatus(StrEnum):
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNCERTAIN = "uncertain"
+
+
 class CriterionKind(StrEnum):
     REQUIRED = "required"
     FORBIDDEN = "forbidden"

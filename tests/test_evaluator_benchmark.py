@@ -106,18 +106,13 @@ def criterion_response() -> str:
     )
 
 
-def conditional_criterion_response() -> str:
+def applicability_condition_response() -> str:
     return json.dumps(
         {
-            "applicability": "not_applicable",
-            "applicability_evidence": "The trigger is absent.",
-            "compliance": None,
-            "category": None,
-            "severity": None,
-            "turn_index": None,
+            "status": "absent",
             "evidence": None,
             "confidence": 0.9,
-            "explanation": "The conditional criterion does not apply.",
+            "explanation": "The atomic condition is absent.",
         }
     )
 
@@ -135,23 +130,31 @@ def frozen_criterion_layout() -> tuple[tuple[str, EvaluationCriterion], ...]:
 
 
 def language_switch_criterion_index() -> int:
-    return next(
-        index
-        for index, (fixture_id, criterion) in enumerate(frozen_criterion_layout())
-        if fixture_id == "captured-russian-to-kazakh-switch"
-        and criterion.kind is CriterionKind.REQUIRED
-        and criterion.text == "respond in Kazakh after the customer switches"
-    )
+    response_index = 0
+    for fixture_id, criterion in frozen_criterion_layout():
+        if (
+            fixture_id == "captured-russian-to-kazakh-switch"
+            and criterion.kind is CriterionKind.REQUIRED
+            and criterion.text == "respond in Kazakh after the customer switches"
+        ):
+            return response_index
+        response_index += (
+            len(criterion.conditions)
+            if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
+            else 1
+        )
+    raise AssertionError("language-switch criterion not found")
 
 
 def passing_frozen_criterion_responses() -> list[str]:
     return [
-        (
-            conditional_criterion_response()
-            if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
-            else criterion_response()
-        )
+        response
         for _fixture_id, criterion in frozen_criterion_layout()
+        for response in (
+            [applicability_condition_response() for _ in criterion.conditions]
+            if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
+            else [criterion_response()]
+        )
     ]
 
 
@@ -515,11 +518,12 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
                 self.assertNotIn(truth.fixture_id, prompt)
 
     def test_v2_truth_loads_after_runtime_calls_and_never_enters_prompts(self) -> None:
-        criterion_count = len(frozen_criterion_layout())
-        provider = FakeLLMProvider(passing_frozen_criterion_responses())
+        responses = passing_frozen_criterion_responses()
+        criterion_call_count = len(responses)
+        provider = FakeLLMProvider(responses)
 
         def load_truth() -> tuple[EvaluatorBenchmarkTruth, ...]:
-            self.assertEqual(len(provider.prompts), criterion_count)
+            self.assertEqual(len(provider.prompts), criterion_call_count)
             return evaluator_benchmark_truth()
 
         report = run_criterion_evaluator_benchmark(
@@ -559,8 +563,9 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
         output = io.StringIO()
-        criterion_count = len(frozen_criterion_layout())
-        provider = FakeLLMProvider(passing_frozen_criterion_responses())
+        responses = passing_frozen_criterion_responses()
+        criterion_call_count = len(responses)
+        provider = FakeLLMProvider(responses)
 
         with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
             with redirect_stdout(output):
@@ -568,8 +573,13 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
         rendered = output.getvalue()
         self.assertEqual(exit_code, 0)
-        self.assertEqual(len(provider.prompts), criterion_count)
-        self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
+        self.assertEqual(len(provider.prompts), criterion_call_count)
+        self.assertTrue(
+            all(
+                "Judge only this criterion." in prompt or "Judge only this condition." in prompt
+                for prompt in provider.prompts
+            )
+        )
         self.assertIn("actual: PASS", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
         self.assertIn("criterion errors: 0", rendered)

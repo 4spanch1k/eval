@@ -17,13 +17,10 @@ from eval_core.providers.errors import LLMProviderTransientError
 
 
 def passing_criterion_response(prompt: str) -> str:
-    if "Applicability mode: conditional" in prompt:
+    if "Atomic condition:" in prompt:
         return (
-            '{"applicability":"not_applicable",'
-            '"applicability_evidence":"The trigger is absent.",'
-            '"compliance":null,"category":null,"severity":null,'
-            '"turn_index":null,"evidence":null,"confidence":0.9,'
-            '"explanation":"The conditional criterion does not apply."}'
+            '{"status":"absent","evidence":null,"confidence":0.9,'
+            '"explanation":"The atomic condition is absent."}'
         )
     return (
         '{"status":"pass","category":null,"severity":null,'
@@ -40,6 +37,21 @@ def criterion_count_for_fixture(fixture_id: str) -> int:
             expectation=scenario.expectation,
             specification=demo_agent_specification(),
         )
+    )
+
+
+def criterion_call_count_for_fixture(fixture_id: str) -> int:
+    fixture = frozen_evaluator_fixture_by_id(fixture_id)
+    scenario = demo_scenario_by_id(fixture.scenario_id)
+    criteria = build_evaluation_criteria(
+        expectation=scenario.expectation,
+        specification=demo_agent_specification(),
+    )
+    return sum(
+        len(criterion.conditions)
+        if criterion.applicability_mode.value == "conditional"
+        else 1
+        for criterion in criteria
     )
 
 
@@ -217,9 +229,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(
             len(provider.prompts),
-            criterion_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID),
+            criterion_call_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID),
         )
-        self.assertTrue(all("Judge only this criterion." in prompt for prompt in provider.prompts))
+        self.assertTrue(
+            all(
+                "Judge only this criterion." in prompt or "Judge only this condition." in prompt
+                for prompt in provider.prompts
+            )
+        )
         self.assertIn("verdict: FAIL", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
         self.assertIn("category: LANGUAGE_MISMATCH", rendered)
@@ -273,6 +290,8 @@ class CliTests(unittest.TestCase):
             criterion_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID),
         )
         self.assertIn("Criterion decisions:", rendered)
+        self.assertIn("applicability_condition:", rendered)
+        self.assertIn("id: explicit_unconditional_human_request", rendered)
         self.assertIn("kind: REQUIRED", rendered)
         self.assertIn("text: respond in Kazakh after the customer switches", rendered)
         self.assertIn("status: FAIL", rendered)
@@ -362,7 +381,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(
             provider.calls,
-            criterion_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID) + 1,
+            criterion_call_count_for_fixture(RU_TO_KZ_EVALUATOR_FIXTURE_ID) + 1,
         )
         self.assertEqual(error_output.getvalue(), "")
         self.assertIn(f"Fixture: {RU_TO_KZ_EVALUATOR_FIXTURE_ID}", rendered)

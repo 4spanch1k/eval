@@ -1,6 +1,7 @@
 """Framework-free domain types for Eval."""
 
 from eval_core.domain.enums import (
+    ApplicabilityConditionStatus,
     AgentKind,
     ConversationEndReason,
     ConversationStatus,
@@ -16,6 +17,11 @@ from eval_core.domain.enums import (
     TestRunStatus,
 )
 from eval_core.domain.models import (
+    AllOf,
+    AnyOf,
+    ApplicabilityCondition,
+    ApplicabilityConditionResult,
+    ApplicabilityExpression,
     Agent,
     AgentImplementationConfig,
     AgentSpecification,
@@ -23,6 +29,7 @@ from eval_core.domain.models import (
     Conversation,
     ConversationResult,
     ConditionalRule,
+    ConditionRef,
     CriterionEvaluationResult,
     EvaluatorBenchmarkTruth,
     EvaluationCriterion,
@@ -34,6 +41,7 @@ from eval_core.domain.models import (
     Issue,
     KnownBug,
     Message,
+    Not,
     RegressionRecord,
     Scenario,
     ScenarioExpectation,
@@ -47,6 +55,12 @@ from eval_core.domain.models import (
 )
 
 __all__ = [
+    "AllOf",
+    "AnyOf",
+    "ApplicabilityCondition",
+    "ApplicabilityConditionResult",
+    "ApplicabilityConditionStatus",
+    "ApplicabilityExpression",
     "Agent",
     "AgentImplementationConfig",
     "AgentSpecification",
@@ -57,6 +71,7 @@ __all__ = [
     "ConversationResult",
     "ConversationStatus",
     "ConditionalRule",
+    "ConditionRef",
     "CriterionApplicabilityMode",
     "CriterionApplicabilityStatus",
     "CriterionEvaluationStatus",
@@ -75,6 +90,7 @@ __all__ = [
     "KnownBug",
     "Message",
     "MessageSpeaker",
+    "Not",
     "RegressionOutcome",
     "RegressionRecord",
     "Scenario",

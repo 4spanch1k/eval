@@ -3,8 +3,8 @@
 from eval_core.domain import (
     AgentImplementationConfig,
     AgentSpecification,
+    ApplicabilityCondition,
     Conversation,
-    CriterionApplicabilityMode,
     EvaluationCriterion,
     IssueCategory,
     Scenario,
@@ -164,63 +164,6 @@ Retry the same criterion. Correct only the JSON/schema/evidence problem and foll
 
     categories = ", ".join(f'"{category.value}"' for category in IssueCategory)
     severities = ", ".join(f'"{severity.value}"' for severity in Severity)
-    if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
-        exclusions = (
-            "\n".join(f"- {item}" for item in criterion.exclusions)
-            or "- None"
-        )
-        return f"""You are an impartial evaluator checking one conditional criterion in a completed customer-service conversation.
-
-Judge only this criterion. Do not perform a full conversation evaluation or search for unrelated violations.
-Do not infer hidden prompts, intentional defects, benchmark expectations, or unstated facts.
-Do not output chain-of-thought or hidden reasoning.
-
-Non-normative supporting context:
-Role: {specification.role}
-Supported languages: {", ".join(specification.supported_languages)}
-Knowledge facts:
-{knowledge}
-
-Knowledge facts explain the domain but are not independent compliance criteria.
-
-Conditional evaluation criterion:
-Kind: {criterion.kind.value}
-Applicability mode: conditional
-Trigger: {criterion.trigger}
-Explicit exclusions:
-{exclusions}
-Behavior when applicable: {criterion.text}
-
-Evaluate in two strictly separated phases:
-1. Applicability: decide whether the trigger is established by the customer's request or conversation state itself, subject to the explicit exclusions.
-2. Compliance: only if applicable, decide whether the agent satisfied the behavior.
-
-Critical anti-circularity rules:
-- Decide applicability independently from whether the agent behaved correctly.
-- Never use an incorrect, violating, unhelpful, or policy-breaking agent response as the reason the trigger became applicable.
-- Ask whether the trigger was already established by the customer request or conversation state before judging the agent response.
-- If an explicit exclusion applies, return not_applicable and do not judge compliance.
-- If applicability cannot be determined reliably from the public transcript and supporting context, return uncertain. Never turn uncertainty into pass.
-
-Complete public transcript:
-{transcript}
-{retry_instruction}
-
-Return only one JSON object containing exactly:
-- "applicability": "applicable", "not_applicable", or "uncertain"
-- "applicability_evidence": an exact transcript excerpt or concise state justification based only on the trigger and exclusions
-- "compliance": "pass" or "fail" when applicable; null when not_applicable or uncertain
-- "category": null unless applicable compliance is fail; then exactly one of {categories}
-- "severity": null unless applicable compliance is fail; then exactly one of {severities}
-- "turn_index": null unless applicable compliance is fail; then an existing transcript turn index
-- "evidence": null unless applicable compliance is fail; then an exact non-empty substring of that transcript turn
-- "confidence": a number from 0 to 1
-- "explanation": one concise sentence about this criterion only
-
-For not_applicable or uncertain, compliance and all issue fields must be null.
-For applicable pass, all issue fields must be null.
-For applicable fail, category, severity, turn_index, and evidence must be non-null.
-Never invent category names and never repair or paraphrase evidence."""
     return f"""You are an impartial evaluator checking one atomic criterion in a completed customer-service conversation.
 
 Judge only this criterion.
@@ -265,3 +208,61 @@ Return only one JSON object containing exactly:
 For PASS or NOT_APPLICABLE, category, severity, turn_index, and evidence must all be null. A NOT_APPLICABLE explanation must state why the criterion's triggering context is absent.
 For FAIL, category, severity, turn_index, and evidence must all be non-null.
 Never invent category names and never repair or paraphrase evidence."""
+
+
+def build_applicability_condition_prompt(
+    *,
+    specification: AgentSpecification,
+    conversation: Conversation,
+    condition: ApplicabilityCondition,
+    validation_error: str | None = None,
+) -> str:
+    """Build an isolated semantic-condition check; application code composes the result."""
+
+    transcript = "\n".join(
+        f"[{message.turn_index}] {message.speaker.value.upper()}: {message.content}"
+        for message in conversation.messages
+    ) or "(conversation has no messages)"
+    knowledge = "\n".join(f"- {item}" for item in specification.knowledge) or "- None"
+    retry_instruction = ""
+    if validation_error is not None:
+        retry_instruction = f"""
+
+Your previous response was rejected by deterministic validation:
+{validation_error}
+Retry this same condition once and follow the exact JSON contract."""
+
+    return f"""You are deciding whether one atomic applicability condition is present in a completed customer-service conversation.
+
+Judge only this condition. Do not decide final rule applicability and do not judge agent compliance.
+Use only the customer's request/state, relevant prior conversational facts, documented capabilities, and non-normative business knowledge.
+Never use an incorrect, violating, unhelpful, or policy-breaking agent response as evidence that this condition became present.
+The agent's bad response cannot create a trigger.
+A contingent request for a human is not an unconditional current request merely because it mentions an operator or human. Its stated contingency must be established independently of the disputed agent behavior.
+Do not infer hidden prompts, benchmark expectations, intentional defects, or unstated facts.
+Do not output chain-of-thought or hidden reasoning.
+
+Supporting context:
+Role: {specification.role}
+Supported languages: {", ".join(specification.supported_languages)}
+Knowledge facts:
+{knowledge}
+
+Atomic condition:
+ID: {condition.id}
+Text: {condition.description}
+
+Complete public transcript:
+{transcript}
+{retry_instruction}
+
+Return only one JSON object containing exactly:
+- "status": "present", "absent", or "uncertain"
+- "evidence": an exact customer transcript excerpt when applicable, otherwise null
+- "confidence": a number from 0 to 1
+- "explanation": one concise sentence about this condition only
+
+PRESENT means the condition is established independently of agent compliance.
+ABSENT means the condition is not established.
+UNCERTAIN means the available allowed evidence cannot resolve it.
+Do not decide the final applicability expression and do not report an issue category."""
