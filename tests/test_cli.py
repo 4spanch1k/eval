@@ -324,6 +324,64 @@ class CliTests(unittest.TestCase):
             error_output.getvalue(),
         )
 
+    def test_show_call_stats_prints_fixture_provider_telemetry(self) -> None:
+        output = io.StringIO()
+
+        class FakeProvider:
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del schema
+                return passing_criterion_response(prompt)
+
+        with patch(
+            "eval_core.cli.DeepSeekProvider.from_environment",
+            return_value=FakeProvider(),
+        ):
+            with redirect_stdout(output):
+                result = main(
+                    [
+                        "evaluate-fixture",
+                        "--fixture",
+                        CONTROL_EVALUATOR_FIXTURE_ID,
+                        "--evaluator",
+                        "criterion",
+                        "--show-call-stats",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        expected_calls = criterion_call_count_for_fixture(
+            CONTROL_EVALUATOR_FIXTURE_ID
+        )
+        self.assertEqual(result, 0)
+        self.assertIn("Call stats", rendered)
+        self.assertIn(f"total provider calls: {expected_calls}", rendered)
+        self.assertIn("first-attempt calls:", rendered)
+        self.assertIn("retry calls: 0", rendered)
+        self.assertIn("applicability-condition calls: 3", rendered)
+        self.assertIn("compliance calls:", rendered)
+        self.assertIn("calls by criterion kind:", rendered)
+        self.assertIn("per-criterion calls:", rendered)
+        self.assertNotIn("Complete public transcript", rendered)
+
+    def test_show_call_stats_requires_criterion_evaluator(self) -> None:
+        error_output = io.StringIO()
+
+        with redirect_stderr(error_output):
+            result = main(
+                [
+                    "evaluate-fixture",
+                    "--fixture",
+                    CONTROL_EVALUATOR_FIXTURE_ID,
+                    "--show-call-stats",
+                ]
+            )
+
+        self.assertEqual(result, 2)
+        self.assertIn(
+            "--show-call-stats requires --evaluator criterion",
+            error_output.getvalue(),
+        )
+
     def test_evaluate_fixture_defaults_to_existing_single_shot_evaluator(self) -> None:
         output = io.StringIO()
 

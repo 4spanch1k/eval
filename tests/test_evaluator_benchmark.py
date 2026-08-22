@@ -538,6 +538,34 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
             for truth in evaluator_benchmark_truth():
                 self.assertNotIn(truth.fixture_id, prompt)
 
+    def test_v2_benchmark_aggregates_provider_call_telemetry(self) -> None:
+        responses = passing_frozen_criterion_responses()
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
+        )
+
+        self.assertIsNotNone(report.call_stats)
+        stats = report.call_stats
+        assert stats is not None
+        fixture_counts = tuple(
+            fixture.call_stats.total_provider_calls
+            for fixture in report.fixtures
+            if fixture.call_stats is not None
+        )
+        self.assertEqual(len(fixture_counts), 4)
+        self.assertEqual(stats.total_provider_calls, sum(fixture_counts))
+        self.assertEqual(stats.average_calls_per_fixture, sum(fixture_counts) / 4)
+        self.assertEqual(stats.min_calls_per_fixture, min(fixture_counts))
+        self.assertEqual(stats.max_calls_per_fixture, max(fixture_counts))
+        self.assertEqual(stats.applicability_condition_calls, 12)
+        self.assertEqual(
+            stats.compliance_calls,
+            stats.total_provider_calls - stats.applicability_condition_calls,
+        )
+        self.assertEqual(stats.retry_calls, 0)
+        self.assertEqual(report.complete_runs, 4)
+        self.assertEqual(report.criterion_error_count, 0)
+
     def test_cli_prints_human_readable_per_fixture_and_summary(self) -> None:
         output = io.StringIO()
         provider = FakeLLMProvider(perfect_responses())
@@ -583,6 +611,35 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("actual: PASS", rendered)
         self.assertIn("completeness: COMPLETE", rendered)
         self.assertIn("criterion errors: 0", rendered)
+
+    def test_cli_prints_criterion_benchmark_call_stats(self) -> None:
+        output = io.StringIO()
+        responses = passing_frozen_criterion_responses()
+        expected_total = len(responses)
+        provider = FakeLLMProvider(responses)
+
+        with patch("eval_core.cli.DeepSeekProvider.from_environment", return_value=provider):
+            with redirect_stdout(output):
+                exit_code = main(
+                    [
+                        "benchmark-evaluator",
+                        "--evaluator",
+                        "criterion",
+                        "--show-call-stats",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Call stats", rendered)
+        self.assertIn("Aggregate call stats", rendered)
+        self.assertIn(f"total provider calls: {expected_total}", rendered)
+        self.assertIn("average calls per fixture:", rendered)
+        self.assertIn("min calls per fixture:", rendered)
+        self.assertIn("max calls per fixture:", rendered)
+        self.assertIn("applicability-condition calls: 12", rendered)
+        self.assertIn("retry calls: 0", rendered)
+        self.assertNotIn("Complete public transcript", rendered)
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:
         output = io.StringIO()

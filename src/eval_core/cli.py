@@ -12,7 +12,11 @@ from eval_core.benchmarks import (
     STATUS_WITHOUT_ORDER_NUMBER_FIXTURE_ID,
     frozen_evaluator_fixture_by_id,
 )
-from eval_core.criterion_evaluator import CriterionEvaluationRun, CriterionLLMEvaluator
+from eval_core.criterion_evaluator import (
+    CriterionEvaluationRun,
+    CriterionEvaluatorCallStats,
+    CriterionLLMEvaluator,
+)
 from eval_core.demo import (
     DeterministicDummyAgentAdapter,
     DeterministicSyntheticTester,
@@ -77,6 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print every atomic criterion decision (criterion evaluator only)",
     )
+    evaluator_demo.add_argument(
+        "--show-call-stats",
+        action="store_true",
+        help="print provider-call telemetry (criterion evaluator only)",
+    )
     benchmark = subparsers.add_parser(
         "benchmark-evaluator",
         help="score the evaluator against all frozen fixtures",
@@ -86,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("single-shot", "criterion"),
         default="single-shot",
         help="select the evaluator implementation (default: single-shot)",
+    )
+    benchmark.add_argument(
+        "--show-call-stats",
+        action="store_true",
+        help="print provider-call telemetry (criterion evaluator only)",
     )
     subparsers.add_parser("run", help="reserved for a future configurable conversation runner")
     subparsers.add_parser("regression", help="reserved for future run comparison")
@@ -145,6 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.show_criteria and args.evaluator != "criterion":
             print("Error: --show-criteria requires --evaluator criterion.", file=sys.stderr)
             return 2
+        if args.show_call_stats and args.evaluator != "criterion":
+            print("Error: --show-call-stats requires --evaluator criterion.", file=sys.stderr)
+            return 2
         try:
             provider = DeepSeekProvider.from_environment()
         except LLMConfigurationError as error:
@@ -173,6 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fixture_id=fixture.id,
                 run=run,
                 show_criteria=args.show_criteria,
+                show_call_stats=args.show_call_stats,
             )
         try:
             evaluation = LLMEvaluator(provider=provider).evaluate(
@@ -186,6 +204,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _print_evaluation(fixture_id=fixture.id, evaluation=evaluation)
 
     if args.command == "benchmark-evaluator":
+        if args.show_call_stats and args.evaluator != "criterion":
+            print("Error: --show-call-stats requires --evaluator criterion.", file=sys.stderr)
+            return 2
         try:
             provider = DeepSeekProvider.from_environment()
         except LLMConfigurationError as error:
@@ -202,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (EvaluatorResponseError, LLMProviderError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
-        return _print_benchmark_report(report)
+        return _print_benchmark_report(report, show_call_stats=args.show_call_stats)
 
     if args.command in {"run", "regression"}:
         print(f"'{args.command}' is not implemented in Milestone 3.")
@@ -249,6 +270,7 @@ def _print_criterion_evaluation_run(
     fixture_id: str,
     run: CriterionEvaluationRun,
     show_criteria: bool = False,
+    show_call_stats: bool = False,
 ) -> int:
     print(f"Fixture: {fixture_id}\n")
     print("Evaluation")
@@ -315,6 +337,9 @@ def _print_criterion_evaluation_run(
             print(f"confidence: {result.confidence:g}")
             print(f"explanation: {result.explanation}")
             print(f"attempts: {decision.attempts_used}")
+    if show_call_stats:
+        print("")
+        _print_call_stats(run.call_stats)
     return 0 if run.complete else 1
 
 
@@ -331,7 +356,11 @@ def _print_issues(evaluation: EvaluationResult) -> None:
         print(f"  confidence: {issue.confidence:g}")
 
 
-def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
+def _print_benchmark_report(
+    report: EvaluatorBenchmarkReport,
+    *,
+    show_call_stats: bool = False,
+) -> int:
     print("Evaluator Benchmark")
     for fixture in report.fixtures:
         print(f"\nFixture: {fixture.fixture_id}")
@@ -360,6 +389,8 @@ def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
                 for criterion in provenance.source_criteria:
                     print(f"  - [{criterion.kind.name}] {criterion.text}")
                 print(f"  explanation: {issue.message}")
+        if show_call_stats and fixture.call_stats is not None:
+            _print_call_stats(fixture.call_stats)
     print("\nSummary")
     print(f"fixtures: {len(report.fixtures)}")
     print(f"verdict accuracy: {report.verdict_accuracy:.1%} (conclusive only)")
@@ -372,7 +403,42 @@ def _print_benchmark_report(report: EvaluatorBenchmarkReport) -> int:
     print(f"incomplete runs: {report.incomplete_runs}")
     print(f"inconclusive runs: {report.inconclusive_runs}")
     print(f"criterion errors: {report.criterion_error_count}")
+    if show_call_stats and report.call_stats is not None:
+        stats = report.call_stats
+        print("\nAggregate call stats")
+        print(f"total provider calls: {stats.total_provider_calls}")
+        print(f"average calls per fixture: {stats.average_calls_per_fixture:g}")
+        print(f"min calls per fixture: {stats.min_calls_per_fixture}")
+        print(f"max calls per fixture: {stats.max_calls_per_fixture}")
+        print(f"applicability-condition calls: {stats.applicability_condition_calls}")
+        print(f"compliance calls: {stats.compliance_calls}")
+        print(f"retry calls: {stats.retry_calls}")
     return 0
+
+
+def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
+    print("Call stats")
+    print(f"total provider calls: {stats.total_provider_calls}")
+    print(f"first-attempt calls: {stats.first_attempt_calls}")
+    print(f"retry calls: {stats.retry_calls}")
+    print(f"applicability-condition calls: {stats.applicability_condition_calls}")
+    print(f"compliance calls: {stats.compliance_calls}")
+    print("calls by criterion kind:")
+    for item in stats.calls_by_criterion_kind:
+        print(f"- {item.criterion_kind.name}: {item.provider_calls}")
+    print("per-criterion calls:")
+    for criterion in stats.criteria:
+        print(f"- [{criterion.criterion_kind.name}] {criterion.criterion_text}")
+        print(
+            "  applicability call needed: "
+            f"{'yes' if criterion.applicability_call_needed else 'no'}"
+        )
+        print(
+            "  compliance call needed: "
+            f"{'yes' if criterion.compliance_call_needed else 'no'}"
+        )
+        print(f"  attempts used: {criterion.attempts_used}")
+        print(f"  total provider calls: {criterion.total_provider_calls}")
 
 
 def _format_categories(categories: frozenset[IssueCategory]) -> str:

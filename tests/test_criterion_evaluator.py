@@ -1425,6 +1425,148 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             if item.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
         )
 
+    def test_single_successful_call_is_counted_once(self) -> None:
+        scenario = Scenario(
+            id="telemetry-one-call",
+            name="Telemetry one call",
+            description="One canonical criterion.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        specification = AgentSpecification(
+            id="telemetry-agent",
+            name="Telemetry agent",
+            role="support operator",
+            business_rules=("Answer accurately.",),
+            supported_languages=("ru",),
+        )
+
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider([criterion_response()])
+        ).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        stats = run.call_stats
+        self.assertEqual(stats.total_provider_calls, 1)
+        self.assertEqual(stats.first_attempt_calls, 1)
+        self.assertEqual(stats.retry_calls, 0)
+        self.assertEqual(stats.applicability_condition_calls, 0)
+        self.assertEqual(stats.compliance_calls, 1)
+        self.assertEqual(stats.calls_for(CriterionKind.CANONICAL_RULE), 1)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
+
+    def test_retry_call_is_counted_as_retry_and_total(self) -> None:
+        scenario = Scenario(
+            id="telemetry-retry",
+            name="Telemetry retry",
+            description="One retried canonical criterion.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        specification = AgentSpecification(
+            id="telemetry-retry-agent",
+            name="Telemetry retry agent",
+            role="support operator",
+            business_rules=("Answer accurately.",),
+            supported_languages=("ru",),
+        )
+
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider(["not-json", criterion_response()])
+        ).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(run.call_stats.total_provider_calls, 2)
+        self.assertEqual(run.call_stats.first_attempt_calls, 1)
+        self.assertEqual(run.call_stats.retry_calls, 1)
+        self.assertEqual(run.call_stats.compliance_calls, 2)
+        self.assertEqual(run.call_stats.criteria[0].attempts_used, 2)
+
+    def test_applicability_and_compliance_calls_are_attributed_separately(self) -> None:
+        source_rule = "Escalate explicit human requests."
+        specification = AgentSpecification(
+            id="telemetry-conditional-agent",
+            name="Telemetry conditional agent",
+            role="support operator",
+            business_rules=(source_rule,),
+            supported_languages=("ru",),
+            conditional_rules=(
+                conditional_rule(
+                    source_rule=source_rule,
+                    condition_id="human_request",
+                    condition_text="The customer explicitly requests a human.",
+                    behavior="Escalate to a human operator.",
+                ),
+            ),
+        )
+        scenario = Scenario(
+            id="telemetry-conditional",
+            name="Telemetry conditional",
+            description="Applicable conditional criterion.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        provider = FakeLLMProvider(
+            [
+                applicability_condition_response(status="present"),
+                criterion_response(),
+            ]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        stats = run.call_stats
+        self.assertEqual(stats.total_provider_calls, 2)
+        self.assertEqual(stats.applicability_condition_calls, 1)
+        self.assertEqual(stats.compliance_calls, 1)
+        self.assertEqual(stats.first_attempt_calls, 2)
+        criterion_stats = stats.criteria[0]
+        self.assertTrue(criterion_stats.applicability_call_needed)
+        self.assertTrue(criterion_stats.compliance_call_needed)
+        self.assertEqual(criterion_stats.attempts_used, 2)
+        self.assertEqual(criterion_stats.total_provider_calls, 2)
+        self.assertEqual(criterion_stats.criterion_kind, CriterionKind.CANONICAL_RULE)
+        self.assertEqual(criterion_stats.criterion_text, "Escalate to a human operator.")
+
+    def test_telemetry_contains_no_prompt_transcript_or_secret_data(self) -> None:
+        scenario = Scenario(
+            id="telemetry-isolation",
+            name="Telemetry isolation",
+            description="Telemetry excludes provider payloads.",
+            tester_context=self.scenario.tester_context,
+            expectation=ScenarioExpectation(),
+        )
+        specification = AgentSpecification(
+            id="telemetry-isolation-agent",
+            name="Telemetry isolation agent",
+            role="support operator",
+            business_rules=("Answer accurately.",),
+            supported_languages=("ru",),
+        )
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider([criterion_response()])
+        ).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        rendered = repr(run.call_stats)
+        self.assertNotIn("DEEPSEEK_API_KEY", rendered)
+        self.assertNotIn("Authorization", rendered)
+        self.assertNotIn("Где мой заказ?", rendered)
+        self.assertNotIn("Complete public transcript", rendered)
+
     def test_v1_single_shot_verdict_behavior_remains_unchanged(self) -> None:
         response = json.dumps(
             {

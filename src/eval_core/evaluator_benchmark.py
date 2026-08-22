@@ -8,6 +8,7 @@ from enum import StrEnum
 
 from eval_core.benchmarks import frozen_evaluator_fixtures
 from eval_core.criterion_evaluator import (
+    CriterionEvaluatorCallStats,
     CriterionEvaluationDecision,
     CriterionEvaluationRun,
     CriterionIssueProvenance,
@@ -43,6 +44,7 @@ class BenchmarkEvaluationObservation:
     criterion_error_count: int = 0
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
     criterion_decisions: tuple[CriterionEvaluationDecision, ...] = ()
+    call_stats: CriterionEvaluatorCallStats | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, BenchmarkOutcome):
@@ -82,6 +84,11 @@ class BenchmarkEvaluationObservation:
         if not all(isinstance(item, CriterionEvaluationDecision) for item in decisions):
             raise TypeError("criterion_decisions must contain CriterionEvaluationDecision values")
         object.__setattr__(self, "criterion_decisions", decisions)
+        if self.call_stats is not None and not isinstance(
+            self.call_stats,
+            CriterionEvaluatorCallStats,
+        ):
+            raise TypeError("call_stats must be CriterionEvaluatorCallStats or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +105,7 @@ class FixtureBenchmarkResult:
     false_negatives: frozenset[IssueCategory]
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
     criterion_decisions: tuple[CriterionEvaluationDecision, ...] = ()
+    call_stats: CriterionEvaluatorCallStats | None = None
 
     @property
     def verdict_correct(self) -> bool:
@@ -135,6 +143,44 @@ class EvaluatorBenchmarkReport:
     incomplete_runs: int
     inconclusive_runs: int
     criterion_error_count: int
+    call_stats: BenchmarkCallStats | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BenchmarkCallStats:
+    """Aggregate provider-call telemetry for criterion benchmark fixtures."""
+
+    total_provider_calls: int
+    average_calls_per_fixture: float
+    min_calls_per_fixture: int
+    max_calls_per_fixture: int
+    applicability_condition_calls: int
+    compliance_calls: int
+    retry_calls: int
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "total_provider_calls",
+            "min_calls_per_fixture",
+            "max_calls_per_fixture",
+            "applicability_condition_calls",
+            "compliance_calls",
+            "retry_calls",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        if (
+            not isinstance(self.average_calls_per_fixture, (int, float))
+            or isinstance(self.average_calls_per_fixture, bool)
+            or self.average_calls_per_fixture < 0
+        ):
+            raise ValueError("average_calls_per_fixture must be non-negative")
+        object.__setattr__(
+            self,
+            "average_calls_per_fixture",
+            float(self.average_calls_per_fixture),
+        )
 
 
 def run_evaluator_benchmark(
@@ -232,6 +278,7 @@ def calculate_observation_benchmark_report(
                 false_negatives=expected.expected_categories - detected,
                 issue_provenance=observation.issue_provenance,
                 criterion_decisions=observation.criterion_decisions,
+                call_stats=observation.call_stats,
             )
         )
 
@@ -244,6 +291,24 @@ def calculate_observation_benchmark_report(
     precision = _safe_ratio(true_positive_count, true_positive_count + false_positive_count)
     recall = _safe_ratio(true_positive_count, true_positive_count + false_negative_count)
     f1 = _safe_ratio(2 * precision * recall, precision + recall)
+
+    telemetry = tuple(
+        result.call_stats for result in results if result.call_stats is not None
+    )
+    benchmark_call_stats = None
+    if telemetry:
+        calls_per_fixture = tuple(item.total_provider_calls for item in telemetry)
+        benchmark_call_stats = BenchmarkCallStats(
+            total_provider_calls=sum(calls_per_fixture),
+            average_calls_per_fixture=sum(calls_per_fixture) / len(calls_per_fixture),
+            min_calls_per_fixture=min(calls_per_fixture),
+            max_calls_per_fixture=max(calls_per_fixture),
+            applicability_condition_calls=sum(
+                item.applicability_condition_calls for item in telemetry
+            ),
+            compliance_calls=sum(item.compliance_calls for item in telemetry),
+            retry_calls=sum(item.retry_calls for item in telemetry),
+        )
 
     return EvaluatorBenchmarkReport(
         fixtures=results,
@@ -264,6 +329,7 @@ def calculate_observation_benchmark_report(
         incomplete_runs=sum(not result.complete for result in results),
         inconclusive_runs=sum(not result.conclusive for result in results),
         criterion_error_count=sum(result.criterion_error_count for result in results),
+        call_stats=benchmark_call_stats,
     )
 
 
@@ -279,6 +345,7 @@ def observation_from_criterion_run(run: CriterionEvaluationRun) -> BenchmarkEval
         criterion_error_count=len(run.criterion_errors),
         issue_provenance=run.issue_provenance,
         criterion_decisions=run.decisions,
+        call_stats=run.call_stats,
     )
 
 

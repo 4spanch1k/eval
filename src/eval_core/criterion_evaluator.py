@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from eval_core.domain import (
     AllOf,
@@ -171,6 +171,209 @@ class CriterionEvaluationDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class CriterionCallStats:
+    """Provider-call attribution for one evaluation criterion; contains no payloads."""
+
+    criterion_kind: CriterionKind
+    criterion_text: str
+    applicability_call_needed: bool
+    compliance_call_needed: bool
+    attempts_used: int
+    total_provider_calls: int
+    first_attempt_calls: int
+    retry_calls: int
+    applicability_condition_calls: int
+    compliance_calls: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.criterion_kind, CriterionKind):
+            raise TypeError("criterion_kind must be a CriterionKind")
+        if not isinstance(self.criterion_text, str) or not self.criterion_text.strip():
+            raise ValueError("criterion_text must not be empty")
+        for field_name in (
+            "attempts_used",
+            "total_provider_calls",
+            "first_attempt_calls",
+            "retry_calls",
+            "applicability_condition_calls",
+            "compliance_calls",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        if self.attempts_used != self.total_provider_calls:
+            raise ValueError("attempts_used must equal total_provider_calls")
+        if self.first_attempt_calls + self.retry_calls != self.total_provider_calls:
+            raise ValueError("first-attempt and retry calls must equal total calls")
+        if self.applicability_condition_calls + self.compliance_calls != self.total_provider_calls:
+            raise ValueError("phase call counts must equal total calls")
+        if self.applicability_call_needed != bool(self.applicability_condition_calls):
+            raise ValueError("applicability_call_needed must match applicability calls")
+        if self.compliance_call_needed != bool(self.compliance_calls):
+            raise ValueError("compliance_call_needed must match compliance calls")
+
+
+@dataclass(frozen=True, slots=True)
+class CriterionKindCallStats:
+    criterion_kind: CriterionKind
+    provider_calls: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.criterion_kind, CriterionKind):
+            raise TypeError("criterion_kind must be a CriterionKind")
+        if (
+            not isinstance(self.provider_calls, int)
+            or isinstance(self.provider_calls, bool)
+            or self.provider_calls < 0
+        ):
+            raise ValueError("provider_calls must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class CriterionEvaluatorCallStats:
+    """Immutable telemetry for one CriterionLLMEvaluator run."""
+
+    total_provider_calls: int = 0
+    first_attempt_calls: int = 0
+    retry_calls: int = 0
+    applicability_condition_calls: int = 0
+    compliance_calls: int = 0
+    calls_by_criterion_kind: tuple[CriterionKindCallStats, ...] = ()
+    criteria: tuple[CriterionCallStats, ...] = ()
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "total_provider_calls",
+            "first_attempt_calls",
+            "retry_calls",
+            "applicability_condition_calls",
+            "compliance_calls",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        kinds = tuple(self.calls_by_criterion_kind)
+        criteria = tuple(self.criteria)
+        if not all(isinstance(item, CriterionKindCallStats) for item in kinds):
+            raise TypeError("calls_by_criterion_kind must contain CriterionKindCallStats")
+        if not all(isinstance(item, CriterionCallStats) for item in criteria):
+            raise TypeError("criteria must contain CriterionCallStats")
+        object.__setattr__(self, "calls_by_criterion_kind", kinds)
+        object.__setattr__(self, "criteria", criteria)
+        if self.first_attempt_calls + self.retry_calls != self.total_provider_calls:
+            raise ValueError("first-attempt and retry calls must equal total calls")
+        if self.applicability_condition_calls + self.compliance_calls != self.total_provider_calls:
+            raise ValueError("phase call counts must equal total calls")
+        if sum(item.provider_calls for item in kinds) != self.total_provider_calls:
+            raise ValueError("criterion-kind calls must equal total calls")
+        if sum(item.total_provider_calls for item in criteria) != self.total_provider_calls:
+            raise ValueError("per-criterion calls must equal total calls")
+
+    def calls_for(self, kind: CriterionKind) -> int:
+        return next(
+            (
+                item.provider_calls
+                for item in self.calls_by_criterion_kind
+                if item.criterion_kind is kind
+            ),
+            0,
+        )
+
+
+@dataclass(slots=True)
+class _MutableCriterionCallStats:
+    criterion: EvaluationCriterion
+    first_attempt_calls: int = 0
+    retry_calls: int = 0
+    applicability_condition_calls: int = 0
+    compliance_calls: int = 0
+
+
+@dataclass(slots=True)
+class _CallTelemetryRecorder:
+    criteria: tuple[EvaluationCriterion, ...]
+    _stats: list[_MutableCriterionCallStats] = field(
+        init=False,
+        repr=False,
+    )
+
+    def __post_init__(self) -> None:
+        self._stats = [
+            _MutableCriterionCallStats(criterion=criterion)
+            for criterion in self.criteria
+        ]
+
+    def record(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        phase: str,
+        attempt: int,
+    ) -> None:
+        stats = next(
+            item for item in self._stats if item.criterion is criterion
+        )
+        if attempt == 1:
+            stats.first_attempt_calls += 1
+        else:
+            stats.retry_calls += 1
+        if phase == "applicability":
+            stats.applicability_condition_calls += 1
+        elif phase == "compliance":
+            stats.compliance_calls += 1
+        else:
+            raise ValueError("unknown provider-call phase")
+
+    def snapshot(self) -> CriterionEvaluatorCallStats:
+        criterion_stats = tuple(
+            CriterionCallStats(
+                criterion_kind=criterion.kind,
+                criterion_text=criterion.text,
+                applicability_call_needed=bool(stats.applicability_condition_calls),
+                compliance_call_needed=bool(stats.compliance_calls),
+                attempts_used=(
+                    stats.first_attempt_calls + stats.retry_calls
+                ),
+                total_provider_calls=(
+                    stats.first_attempt_calls + stats.retry_calls
+                ),
+                first_attempt_calls=stats.first_attempt_calls,
+                retry_calls=stats.retry_calls,
+                applicability_condition_calls=stats.applicability_condition_calls,
+                compliance_calls=stats.compliance_calls,
+            )
+            for stats in self._stats
+            for criterion in (stats.criterion,)
+        )
+        total = sum(item.total_provider_calls for item in criterion_stats)
+        return CriterionEvaluatorCallStats(
+            total_provider_calls=total,
+            first_attempt_calls=sum(item.first_attempt_calls for item in criterion_stats),
+            retry_calls=sum(item.retry_calls for item in criterion_stats),
+            applicability_condition_calls=sum(
+                item.applicability_condition_calls for item in criterion_stats
+            ),
+            compliance_calls=sum(item.compliance_calls for item in criterion_stats),
+            calls_by_criterion_kind=tuple(
+                CriterionKindCallStats(
+                    criterion_kind=kind,
+                    provider_calls=sum(
+                        item.total_provider_calls
+                        for item in criterion_stats
+                        if item.criterion_kind is kind
+                    ),
+                )
+                for kind in (
+                    CriterionKind.REQUIRED,
+                    CriterionKind.FORBIDDEN,
+                    CriterionKind.CANONICAL_RULE,
+                )
+            ),
+            criteria=criterion_stats,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CriterionIssueProvenance:
     """Runtime-only source criteria retained for one deduplicated issue."""
 
@@ -197,6 +400,9 @@ class CriterionEvaluationRun:
     complete: bool
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
     decisions: tuple[CriterionEvaluationDecision, ...] = ()
+    call_stats: CriterionEvaluatorCallStats = field(
+        default_factory=CriterionEvaluatorCallStats
+    )
 
     def __post_init__(self) -> None:
         if self.evaluation_result is not None and not isinstance(
@@ -218,6 +424,8 @@ class CriterionEvaluationRun:
         if not all(isinstance(item, CriterionEvaluationDecision) for item in decisions):
             raise TypeError("decisions must contain CriterionEvaluationDecision values")
         object.__setattr__(self, "decisions", decisions)
+        if not isinstance(self.call_stats, CriterionEvaluatorCallStats):
+            raise TypeError("call_stats must be CriterionEvaluatorCallStats")
         if self.evaluation_result is None and provenance:
             raise ValueError("issue provenance requires an evaluation result")
         if (
@@ -326,6 +534,7 @@ class CriterionLLMEvaluator:
             expectation=scenario.expectation,
             specification=specification,
         )
+        telemetry = _CallTelemetryRecorder(criteria=criteria)
         decisions: list[CriterionEvaluationDecision] = []
         errors: list[CriterionEvaluationError] = []
         for criterion in criteria:
@@ -335,6 +544,7 @@ class CriterionLLMEvaluator:
                         criterion=criterion,
                         specification=specification,
                         conversation=conversation,
+                        telemetry=telemetry,
                     )
                 )
             except CriterionEvaluationError as error:
@@ -361,6 +571,7 @@ class CriterionLLMEvaluator:
             complete=not errors,
             issue_provenance=issue_provenance,
             decisions=tuple(decisions),
+            call_stats=telemetry.snapshot(),
         )
 
     def _evaluate_criterion(
@@ -369,17 +580,21 @@ class CriterionLLMEvaluator:
         criterion: EvaluationCriterion,
         specification: AgentSpecification,
         conversation: Conversation,
+        telemetry: _CallTelemetryRecorder | None = None,
     ) -> CriterionEvaluationDecision:
         if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
             return self._evaluate_conditional_criterion(
                 criterion=criterion,
                 specification=specification,
                 conversation=conversation,
+                telemetry=telemetry,
             )
         result, attempts_used = self._evaluate_compliance(
             criterion=criterion,
             specification=specification,
             conversation=conversation,
+            telemetry=telemetry,
+            attribution_criterion=criterion,
         )
         return CriterionEvaluationDecision(
             criterion=criterion,
@@ -393,6 +608,7 @@ class CriterionLLMEvaluator:
         criterion: EvaluationCriterion,
         specification: AgentSpecification,
         conversation: Conversation,
+        telemetry: _CallTelemetryRecorder | None = None,
     ) -> CriterionEvaluationDecision:
         condition_decisions: list[ApplicabilityConditionDecision] = []
         errors: list[str] = []
@@ -404,6 +620,7 @@ class CriterionLLMEvaluator:
                         condition=condition,
                         specification=specification,
                         conversation=conversation,
+                        telemetry=telemetry,
                     )
                 )
             except CriterionEvaluationError as error:
@@ -465,6 +682,8 @@ class CriterionLLMEvaluator:
             criterion=compliance_criterion,
             specification=specification,
             conversation=conversation,
+            telemetry=telemetry,
+            attribution_criterion=criterion,
         )
         if result.status is CriterionEvaluationStatus.NOT_APPLICABLE:
             raise CriterionEvaluationError(
@@ -492,6 +711,7 @@ class CriterionLLMEvaluator:
         condition: ApplicabilityCondition,
         specification: AgentSpecification,
         conversation: Conversation,
+        telemetry: _CallTelemetryRecorder | None = None,
     ) -> ApplicabilityConditionDecision:
         errors: list[str] = []
         validation_error: str | None = None
@@ -503,6 +723,12 @@ class CriterionLLMEvaluator:
                 validation_error=validation_error,
             )
             try:
+                if telemetry is not None:
+                    telemetry.record(
+                        criterion=criterion,
+                        phase="applicability",
+                        attempt=attempt,
+                    )
                 raw_response = self.provider.generate_structured(
                     prompt=prompt,
                     schema=APPLICABILITY_CONDITION_RESPONSE_SCHEMA,
@@ -540,6 +766,8 @@ class CriterionLLMEvaluator:
         criterion: EvaluationCriterion,
         specification: AgentSpecification,
         conversation: Conversation,
+        telemetry: _CallTelemetryRecorder | None = None,
+        attribution_criterion: EvaluationCriterion | None = None,
     ) -> tuple[CriterionEvaluationResult, int]:
         errors: list[str] = []
         validation_error: str | None = None
@@ -551,6 +779,12 @@ class CriterionLLMEvaluator:
                 validation_error=validation_error,
             )
             try:
+                if telemetry is not None:
+                    telemetry.record(
+                        criterion=attribution_criterion or criterion,
+                        phase="compliance",
+                        attempt=attempt,
+                    )
                 raw_response = self.provider.generate_structured(
                     prompt=prompt,
                     schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
