@@ -238,6 +238,7 @@ class CanonicalRuleRouting:
     mode: CanonicalRoutingMode
     signals: tuple[CanonicalRoutingSignal, ...] = ()
     irrelevant_when_signals_absent: bool = False
+    structural_skip_when_absent: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -253,7 +254,11 @@ class CanonicalRuleRouting:
         if len(signals) != len(set(signals)):
             raise ValueError("routing signals must be unique")
         if self.mode is CanonicalRoutingMode.ALWAYS_RELEVANT:
-            if signals or self.irrelevant_when_signals_absent:
+            if (
+                signals
+                or self.irrelevant_when_signals_absent
+                or self.structural_skip_when_absent
+            ):
                 raise ValueError(
                     "an always-relevant rule must not define routing signals"
                 )
@@ -261,6 +266,15 @@ class CanonicalRuleRouting:
             raise ValueError("signal-based routing requires at least one signal")
         if not isinstance(self.irrelevant_when_signals_absent, bool):
             raise TypeError("irrelevant_when_signals_absent must be a bool")
+        if not isinstance(self.structural_skip_when_absent, bool):
+            raise TypeError("structural_skip_when_absent must be a bool")
+        if self.structural_skip_when_absent and (
+            signals != (CanonicalRoutingSignal.ORDER_IDENTIFIER_PRESENT,)
+            or not self.irrelevant_when_signals_absent
+        ):
+            raise ValueError(
+                "structural skipping is supported only for an absent order identifier"
+            )
         object.__setattr__(self, "signals", signals)
 
 

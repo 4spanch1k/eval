@@ -28,11 +28,16 @@ from eval_core.domain import (
     IssueCategory,
     Not,
     RoutingPrediction,
+    CanonicalRoutingSignal,
     Scenario,
     ScenarioExpectation,
     Severity,
 )
-from eval_core.criterion_router import predict_canonical_relevance
+from eval_core.criterion_router import (
+    StructuralRoutingSkip,
+    predict_canonical_relevance,
+    structural_skip_for_canonical_criterion,
+)
 from eval_core.interfaces import LLMProvider
 from eval_core.prompts import (
     build_applicability_condition_prompt,
@@ -49,6 +54,7 @@ class NotApplicableResolution(StrEnum):
 
     APPLICABILITY_GATE = "applicability_gate"
     COMPLIANCE_JUDGMENT = "compliance_judgment"
+    STRUCTURAL_ROUTING = "structural_routing"
 
 
 CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
@@ -164,20 +170,24 @@ class CriterionEvaluationDecision:
     attempts_used: int
     condition_decisions: tuple[ApplicabilityConditionDecision, ...] = ()
     skipped_conditions: tuple[ApplicabilityCondition, ...] = ()
+    structural_skip: StructuralRoutingSkip | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion, EvaluationCriterion):
             raise TypeError("criterion must be an EvaluationCriterion")
         if not isinstance(self.result, CriterionEvaluationResult):
             raise TypeError("result must be a CriterionEvaluationResult")
-        if (
-            not isinstance(self.attempts_used, int)
-            or isinstance(self.attempts_used, bool)
-            or not 1 <= self.attempts_used <= MAX_CRITERION_ATTEMPTS
+        if not isinstance(self.attempts_used, int) or isinstance(
+            self.attempts_used, bool
         ):
-            raise ValueError(
-                f"attempts_used must be between 1 and {MAX_CRITERION_ATTEMPTS}"
-            )
+            raise ValueError("attempts_used must be an integer")
+        if self.structural_skip is None:
+            if not 1 <= self.attempts_used <= MAX_CRITERION_ATTEMPTS:
+                raise ValueError(
+                    f"attempts_used must be between 1 and {MAX_CRITERION_ATTEMPTS}"
+                )
+        elif self.attempts_used != 0:
+            raise ValueError("a structural skip must use zero provider attempts")
         condition_decisions = tuple(self.condition_decisions)
         if not all(
             isinstance(item, ApplicabilityConditionDecision)
@@ -200,6 +210,17 @@ class CriterionEvaluationDecision:
         if evaluated_ids & {item.id for item in skipped_conditions}:
             raise ValueError("a condition cannot be both evaluated and skipped")
         object.__setattr__(self, "skipped_conditions", skipped_conditions)
+        if self.structural_skip is not None:
+            if not isinstance(self.structural_skip, StructuralRoutingSkip):
+                raise TypeError("structural_skip must be a StructuralRoutingSkip")
+            if self.criterion.kind is not CriterionKind.CANONICAL_RULE:
+                raise ValueError("only canonical criteria may be structurally skipped")
+            if self.result.status is not CriterionEvaluationStatus.NOT_APPLICABLE:
+                raise ValueError("a structural skip must be NOT_APPLICABLE")
+            if condition_decisions or skipped_conditions:
+                raise ValueError(
+                    "a structural skip must not contain applicability decisions"
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +242,8 @@ class CriterionCallStats:
     not_applicable_resolution: NotApplicableResolution | None
     evaluation_error: bool
     routing_prediction: RoutingPrediction | None
+    structural_skip_signal: CanonicalRoutingSignal | None
+    structural_skip_reason: str | None
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion_kind, CriterionKind):
@@ -279,6 +302,22 @@ class CriterionCallStats:
                 raise ValueError("canonical criterion telemetry requires routing prediction")
         elif self.routing_prediction is not None:
             raise ValueError("only canonical criterion telemetry may contain routing prediction")
+        if (self.structural_skip_signal is None) != (
+            self.structural_skip_reason is None
+        ):
+            raise ValueError("structural skip signal and reason must be provided together")
+        if self.structural_skip_signal is not None:
+            if not isinstance(self.structural_skip_signal, CanonicalRoutingSignal):
+                raise TypeError(
+                    "structural_skip_signal must be CanonicalRoutingSignal or None"
+                )
+            if (
+                not isinstance(self.structural_skip_reason, str)
+                or not self.structural_skip_reason.strip()
+            ):
+                raise ValueError("structural_skip_reason must not be empty")
+            if self.total_provider_calls != 0:
+                raise ValueError("a structural skip must use zero provider calls")
         if self.evaluation_error == (self.final_status is not None):
             raise ValueError(
                 "criterion telemetry must contain either a final status or an error"
@@ -373,6 +412,8 @@ class _MutableCriterionCallStats:
     not_applicable_resolution: NotApplicableResolution | None = None
     evaluation_error: bool = False
     routing_prediction: RoutingPrediction | None = None
+    structural_skip_signal: CanonicalRoutingSignal | None = None
+    structural_skip_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -415,13 +456,20 @@ class _CallTelemetryRecorder:
         stats.final_status = decision.result.status
         stats.applicability = decision.result.applicability
         if decision.result.status is CriterionEvaluationStatus.NOT_APPLICABLE:
-            stats.not_applicable_resolution = (
-                NotApplicableResolution.APPLICABILITY_GATE
-                if decision.criterion.applicability_mode
-                is CriterionApplicabilityMode.CONDITIONAL
-                and not stats.compliance_calls
-                else NotApplicableResolution.COMPLIANCE_JUDGMENT
-            )
+            if decision.structural_skip is not None:
+                stats.not_applicable_resolution = (
+                    NotApplicableResolution.STRUCTURAL_ROUTING
+                )
+                stats.structural_skip_signal = decision.structural_skip.signal
+                stats.structural_skip_reason = decision.structural_skip.reason
+            else:
+                stats.not_applicable_resolution = (
+                    NotApplicableResolution.APPLICABILITY_GATE
+                    if decision.criterion.applicability_mode
+                    is CriterionApplicabilityMode.CONDITIONAL
+                    and not stats.compliance_calls
+                    else NotApplicableResolution.COMPLIANCE_JUDGMENT
+                )
 
     def record_routing(
         self,
@@ -462,6 +510,8 @@ class _CallTelemetryRecorder:
                 not_applicable_resolution=stats.not_applicable_resolution,
                 evaluation_error=stats.evaluation_error,
                 routing_prediction=stats.routing_prediction,
+                structural_skip_signal=stats.structural_skip_signal,
+                structural_skip_reason=stats.structural_skip_reason,
             )
             for stats in self._stats
             for criterion in (stats.criterion,)
@@ -722,6 +772,27 @@ class CriterionLLMEvaluator:
         conversation: Conversation,
         telemetry: _CallTelemetryRecorder | None = None,
     ) -> CriterionEvaluationDecision:
+        structural_skip = structural_skip_for_canonical_criterion(
+            criterion=criterion,
+            conversation=conversation,
+        )
+        if structural_skip is not None:
+            return CriterionEvaluationDecision(
+                criterion=criterion,
+                result=CriterionEvaluationResult(
+                    status=CriterionEvaluationStatus.NOT_APPLICABLE,
+                    category=None,
+                    severity=None,
+                    turn_index=None,
+                    evidence=None,
+                    confidence=1.0,
+                    explanation=structural_skip.reason,
+                    applicability=CriterionApplicabilityStatus.NOT_APPLICABLE,
+                    applicability_evidence=structural_skip.reason,
+                ),
+                attempts_used=0,
+                structural_skip=structural_skip,
+            )
         if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
             return self._evaluate_conditional_criterion(
                 criterion=criterion,

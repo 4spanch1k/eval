@@ -13,11 +13,14 @@ from eval_core.criterion_evaluator import (
     CriterionLLMEvaluator,
     build_evaluation_criteria,
 )
+from eval_core.criterion_router import structural_skip_for_canonical_criterion
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
     AllOf,
     AnyOf,
     ConditionRef,
+    Conversation,
+    ConversationStatus,
     CriterionKind,
     CriterionApplicabilityMode,
     EvaluationCriterion,
@@ -25,6 +28,7 @@ from eval_core.domain import (
     EvaluationResult,
     EvaluationStatus,
     EvaluatorBenchmarkTruth,
+    FrozenTranscriptFixture,
     IssueCategory,
     Not,
     RoutingPrediction,
@@ -123,10 +127,11 @@ def applicability_condition_response() -> str:
     )
 
 
-def frozen_criterion_layout() -> tuple[tuple[str, EvaluationCriterion], ...]:
+def frozen_criterion_layout(
+) -> tuple[tuple[FrozenTranscriptFixture, EvaluationCriterion], ...]:
     specification = demo_agent_specification()
     return tuple(
-        (fixture.id, criterion)
+        (fixture, criterion)
         for fixture in frozen_evaluator_fixtures()
         for criterion in build_evaluation_criteria(
             expectation=demo_scenario_by_id(fixture.scenario_id).expectation,
@@ -137,14 +142,16 @@ def frozen_criterion_layout() -> tuple[tuple[str, EvaluationCriterion], ...]:
 
 def language_switch_criterion_index() -> int:
     response_index = 0
-    for fixture_id, criterion in frozen_criterion_layout():
+    for fixture, criterion in frozen_criterion_layout():
         if (
-            fixture_id == "captured-russian-to-kazakh-switch"
+            fixture.id == "captured-russian-to-kazakh-switch"
             and criterion.kind is CriterionKind.REQUIRED
             and criterion.text == "respond in Kazakh after the customer switches"
         ):
             return response_index
-        response_index += len(passing_responses_for_frozen_criterion(criterion))
+        response_index += len(
+            passing_responses_for_frozen_criterion(fixture, criterion)
+        )
     raise AssertionError("language-switch criterion not found")
 
 
@@ -154,24 +161,39 @@ def criterion_response_index(
     criterion_text: str,
 ) -> int:
     response_index = 0
-    for current_fixture_id, criterion in frozen_criterion_layout():
-        if current_fixture_id == fixture_id and criterion.text == criterion_text:
+    for fixture, criterion in frozen_criterion_layout():
+        if fixture.id == fixture_id and criterion.text == criterion_text:
             return response_index
-        response_index += len(passing_responses_for_frozen_criterion(criterion))
+        response_index += len(
+            passing_responses_for_frozen_criterion(fixture, criterion)
+        )
     raise AssertionError("criterion response index not found")
 
 
 def passing_frozen_criterion_responses() -> list[str]:
     return [
         response
-        for _fixture_id, criterion in frozen_criterion_layout()
-        for response in passing_responses_for_frozen_criterion(criterion)
+        for fixture, criterion in frozen_criterion_layout()
+        for response in passing_responses_for_frozen_criterion(fixture, criterion)
     ]
 
 
 def passing_responses_for_frozen_criterion(
+    fixture: FrozenTranscriptFixture,
     criterion: EvaluationCriterion,
 ) -> list[str]:
+    conversation = Conversation(
+        id=f"benchmark:{fixture.id}",
+        scenario_id=fixture.scenario_id,
+        agent_id=fixture.agent_id,
+        messages=fixture.messages,
+        status=ConversationStatus.COMPLETED,
+    )
+    if structural_skip_for_canonical_criterion(
+        criterion=criterion,
+        conversation=conversation,
+    ) is not None:
+        return []
     if criterion.applicability_mode is not CriterionApplicabilityMode.CONDITIONAL:
         return [criterion_response()]
     assert criterion.applicability is not None
@@ -433,8 +455,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
             "respond in Kazakh after the customer switches",
         )
         expected_decision_count = sum(
-            fixture_id == "captured-russian-to-kazakh-switch"
-            for fixture_id, _criterion in frozen_criterion_layout()
+            fixture.id == "captured-russian-to-kazakh-switch"
+            for fixture, _criterion in frozen_criterion_layout()
         )
         self.assertEqual(
             len(language_fixture.criterion_decisions),
@@ -641,11 +663,11 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         summaries = {
             item.outcome: item for item in stats.canonical_decision_costs
         }
-        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].decisions, 24)
-        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].provider_calls, 24)
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].decisions, 21)
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].provider_calls, 21)
         self.assertEqual(
             summaries[BenchmarkCriterionOutcome.NOT_APPLICABLE].decisions,
-            4,
+            7,
         )
         self.assertEqual(
             summaries[BenchmarkCriterionOutcome.NOT_APPLICABLE].provider_calls,
@@ -828,8 +850,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("Canonical decision-cost matrix", rendered)
         self.assertIn("Rule: Escalate to a human operator.", rendered)
         self.assertIn("Canonical decisions", rendered)
-        self.assertIn("- PASS: 24", rendered)
-        self.assertIn("- NOT_APPLICABLE: 4", rendered)
+        self.assertIn("- PASS: 21", rendered)
+        self.assertIn("- NOT_APPLICABLE: 7", rendered)
         self.assertIn("Provider calls by final decision", rendered)
         self.assertIn("- NOT_APPLICABLE: 8", rendered)
         self.assertIn("Routing shadow", rendered)

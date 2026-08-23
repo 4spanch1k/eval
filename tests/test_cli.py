@@ -12,8 +12,16 @@ from eval_core.benchmarks import (
 )
 from eval_core.cli import main
 from eval_core.criterion_evaluator import build_evaluation_criteria
+from eval_core.criterion_router import structural_skip_for_canonical_criterion
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
-from eval_core.domain import AllOf, AnyOf, ConditionRef, Not
+from eval_core.domain import (
+    AllOf,
+    AnyOf,
+    ConditionRef,
+    Conversation,
+    ConversationStatus,
+    Not,
+)
 from eval_core.providers.errors import LLMProviderTransientError
 
 
@@ -48,8 +56,20 @@ def criterion_call_count_for_fixture(fixture_id: str) -> int:
         expectation=scenario.expectation,
         specification=demo_agent_specification(),
     )
+    conversation = Conversation(
+        id=f"benchmark:{fixture.id}",
+        scenario_id=fixture.scenario_id,
+        agent_id=fixture.agent_id,
+        messages=fixture.messages,
+        status=ConversationStatus.COMPLETED,
+    )
     total = 0
     for criterion in criteria:
+        if structural_skip_for_canonical_criterion(
+            criterion=criterion,
+            conversation=conversation,
+        ) is not None:
+            continue
         if criterion.applicability_mode.value != "conditional":
             total += 1
             continue

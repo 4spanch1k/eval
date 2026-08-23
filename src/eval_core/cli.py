@@ -351,6 +351,10 @@ def _print_criterion_evaluation_run(
             print(f"confidence: {result.confidence:g}")
             print(f"explanation: {result.explanation}")
             print(f"attempts: {decision.attempts_used}")
+            if decision.structural_skip is not None:
+                print("decision source: DETERMINISTIC_STRUCTURAL_SKIP")
+                print(f"routing signal: {decision.structural_skip.signal.name}")
+                print(f"routing reason: {decision.structural_skip.reason}")
     if show_call_stats:
         print("")
         _print_call_stats(run.call_stats)
@@ -516,6 +520,10 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
             )
         if criterion.routing_prediction is not None:
             print(f"  routing prediction: {criterion.routing_prediction.name}")
+        if criterion.structural_skip_signal is not None:
+            print("  decision source: DETERMINISTIC_STRUCTURAL_SKIP")
+            print(f"  routing signal: {criterion.structural_skip_signal.name}")
+            print(f"  routing reason: {criterion.structural_skip_reason}")
 
 
 def _format_criterion_outcome(outcome: BenchmarkCriterionOutcome) -> str:

@@ -239,6 +239,7 @@ def demo_agent_specification() -> AgentSpecification:
                 mode=CanonicalRoutingMode.SIGNAL_BASED,
                 signals=(CanonicalRoutingSignal.ORDER_IDENTIFIER_PRESENT,),
                 irrelevant_when_signals_absent=True,
+                structural_skip_when_absent=True,
             ),
             CanonicalRuleRouting(
                 source_rule=_RETURN_WINDOW_RULE,

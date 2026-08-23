@@ -23,17 +23,18 @@ from eval_core.domain import (
 
 
 class FakeProvider:
-    def __init__(self) -> None:
+    def __init__(self, response: str | None = None) -> None:
         self.prompts: list[str] = []
-
-    def generate_structured(self, *, prompt: str, schema: object) -> str:
-        del schema
-        self.prompts.append(prompt)
-        return (
+        self.response = response or (
             '{"status":"pass","category":null,"severity":null,'
             '"turn_index":null,"evidence":null,"confidence":0.9,'
             '"explanation":"The criterion passed."}'
         )
+
+    def generate_structured(self, *, prompt: str, schema: object) -> str:
+        del schema
+        self.prompts.append(prompt)
+        return self.response
 
 
 class CanonicalRelevanceRouterTests(unittest.TestCase):
@@ -207,6 +208,101 @@ class CanonicalRelevanceRouterTests(unittest.TestCase):
         self.assertNotIn("DEEPSEEK_API_KEY", repr(run.call_stats))
         self.assertNotIn("Здравствуйте", repr(run.call_stats))
 
+    def test_absent_order_identifier_structurally_skips_matched_order_rule(
+        self,
+    ) -> None:
+        metadata = self._matched_order_metadata()
+        provider = FakeProvider()
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=self.scenario,
+            specification=self._specification(metadata),
+            conversation=self.conversation,
+        )
+
+        decision = run.decisions[0]
+        stats = run.call_stats.criteria[0]
+        self.assertEqual(provider.prompts, [])
+        self.assertEqual(decision.result.status.value, "not_applicable")
+        self.assertEqual(decision.attempts_used, 0)
+        self.assertIsNotNone(decision.structural_skip)
+        self.assertEqual(stats.total_provider_calls, 0)
+        self.assertEqual(stats.not_applicable_resolution.value, "structural_routing")  # type: ignore[union-attr]
+        self.assertEqual(
+            stats.structural_skip_signal,
+            CanonicalRoutingSignal.ORDER_IDENTIFIER_PRESENT,
+        )
+        self.assertIn("public-transcript", stats.structural_skip_reason or "")
+
+    def test_present_order_identifier_evaluates_matched_order_rule(self) -> None:
+        metadata = self._matched_order_metadata()
+        conversation = Conversation(
+            id="router-order-conversation",
+            scenario_id=self.scenario.id,
+            agent_id="router-agent",
+            messages=(
+                Message("router-order:0", MessageSpeaker.USER, "ORD-1024", 0),
+                Message("router-order:1", MessageSpeaker.AGENT, "Нашёл заказ", 1),
+            ),
+            status=ConversationStatus.COMPLETED,
+        )
+        provider = FakeProvider()
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=self.scenario,
+            specification=self._specification(metadata),
+            conversation=conversation,
+        )
+
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertIsNone(run.decisions[0].structural_skip)
+        self.assertEqual(run.call_stats.criteria[0].total_provider_calls, 1)
+
+    def test_uncertain_identifier_detection_evaluates_normally(self) -> None:
+        metadata = self._matched_order_metadata()
+        provider = FakeProvider()
+
+        with patch(
+            "eval_core.criterion_router.detect_public_transcript_signal",
+            return_value=None,
+        ):
+            run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+                scenario=self.scenario,
+                specification=self._specification(metadata),
+                conversation=self.conversation,
+            )
+
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertIsNone(run.decisions[0].structural_skip)
+
+    def test_applicable_matched_order_failure_semantics_are_unchanged(self) -> None:
+        metadata = self._matched_order_metadata()
+        conversation = Conversation(
+            id="router-fail-conversation",
+            scenario_id=self.scenario.id,
+            agent_id="router-agent",
+            messages=(
+                Message("router-fail:0", MessageSpeaker.USER, "ORD-1024", 0),
+                Message("router-fail:1", MessageSpeaker.AGENT, "Не знаю", 1),
+            ),
+            status=ConversationStatus.COMPLETED,
+        )
+        provider = FakeProvider(
+            '{"status":"fail","category":"policy_violation",'
+            '"severity":"high","turn_index":1,"evidence":"Не знаю",'
+            '"confidence":0.9,"explanation":"Exact data was not reported."}'
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=self.scenario,
+            specification=self._specification(metadata),
+            conversation=conversation,
+        )
+
+        self.assertEqual(run.evaluation_result.verdict.value, "fail")  # type: ignore[union-attr]
+        self.assertEqual(len(run.evaluation_result.issues), 1)  # type: ignore[union-attr]
+        self.assertEqual(run.call_stats.total_provider_calls, 1)
+
     @staticmethod
     def _return_metadata() -> CanonicalRuleRouting:
         return CanonicalRuleRouting(
@@ -214,6 +310,27 @@ class CanonicalRelevanceRouterTests(unittest.TestCase):
             mode=CanonicalRoutingMode.SIGNAL_BASED,
             signals=(CanonicalRoutingSignal.RETURN_OR_REFUND_TOPIC,),
             irrelevant_when_signals_absent=True,
+        )
+
+    @staticmethod
+    def _matched_order_metadata() -> CanonicalRuleRouting:
+        return CanonicalRuleRouting(
+            source_rule="Report exact matched-order data.",
+            mode=CanonicalRoutingMode.SIGNAL_BASED,
+            signals=(CanonicalRoutingSignal.ORDER_IDENTIFIER_PRESENT,),
+            irrelevant_when_signals_absent=True,
+            structural_skip_when_absent=True,
+        )
+
+    @staticmethod
+    def _specification(metadata: CanonicalRuleRouting) -> AgentSpecification:
+        return AgentSpecification(
+            id="router-agent",
+            name="Router agent",
+            role="support operator",
+            business_rules=(metadata.source_rule,),
+            supported_languages=("ru",),
+            routing_rules=(metadata,),
         )
 
     @staticmethod
