@@ -16,6 +16,7 @@ from eval_core.domain import (
     ApplicabilityConditionStatus,
     ConditionRef,
     Conversation,
+    CriterionCoverage,
     CriterionApplicabilityMode,
     CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
@@ -29,7 +30,9 @@ from eval_core.domain import (
     Not,
     RoutingPrediction,
     CanonicalRoutingSignal,
+    CanonicalRuleId,
     Scenario,
+    ScenarioCriterionId,
     ScenarioExpectation,
     Severity,
 )
@@ -55,6 +58,11 @@ class NotApplicableResolution(StrEnum):
     APPLICABILITY_GATE = "applicability_gate"
     COMPLIANCE_JUDGMENT = "compliance_judgment"
     STRUCTURAL_ROUTING = "structural_routing"
+
+
+class CoverageShadowOutcome(StrEnum):
+    SAFE = "safe"
+    UNSAFE = "unsafe"
 
 
 CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
@@ -229,6 +237,7 @@ class CriterionCallStats:
 
     criterion_kind: CriterionKind
     criterion_text: str
+    semantic_id: CanonicalRuleId | ScenarioCriterionId | None
     applicability_call_needed: bool
     compliance_call_needed: bool
     attempts_used: int
@@ -250,6 +259,11 @@ class CriterionCallStats:
             raise TypeError("criterion_kind must be a CriterionKind")
         if not isinstance(self.criterion_text, str) or not self.criterion_text.strip():
             raise ValueError("criterion_text must not be empty")
+        if self.semantic_id is not None and not isinstance(
+            self.semantic_id,
+            (CanonicalRuleId, ScenarioCriterionId),
+        ):
+            raise TypeError("semantic_id must be a stable criterion ID or None")
         for field_name in (
             "attempts_used",
             "total_provider_calls",
@@ -493,6 +507,7 @@ class _CallTelemetryRecorder:
             CriterionCallStats(
                 criterion_kind=criterion.kind,
                 criterion_text=criterion.text,
+                semantic_id=criterion.semantic_id,
                 applicability_call_needed=bool(stats.applicability_condition_calls),
                 compliance_call_needed=bool(stats.compliance_calls),
                 attempts_used=(
@@ -563,6 +578,69 @@ class CriterionIssueProvenance:
 
 
 @dataclass(frozen=True, slots=True)
+class CoverageShadowCandidate:
+    """Runtime-only counterfactual for one explicit coverage declaration."""
+
+    scenario_id: str
+    conversation_id: str
+    coverage: CriterionCoverage
+    removed_status: CriterionEvaluationStatus | None
+    covering_statuses: tuple[CriterionEvaluationStatus | None, ...]
+    verdict_changed: bool
+    lost_categories: frozenset[IssueCategory]
+    hypothetical_calls_saved: int
+    outcome: CoverageShadowOutcome
+
+    def __post_init__(self) -> None:
+        if not self.scenario_id.strip() or not self.conversation_id.strip():
+            raise ValueError("coverage shadow identifiers must not be empty")
+        if not isinstance(self.coverage, CriterionCoverage):
+            raise TypeError("coverage must be a CriterionCoverage")
+        statuses = tuple(self.covering_statuses)
+        if not all(
+            item is None or isinstance(item, CriterionEvaluationStatus)
+            for item in statuses
+        ):
+            raise TypeError("covering_statuses contain invalid values")
+        object.__setattr__(self, "covering_statuses", statuses)
+        categories = frozenset(self.lost_categories)
+        if not all(isinstance(item, IssueCategory) for item in categories):
+            raise TypeError("lost_categories must contain IssueCategory values")
+        object.__setattr__(self, "lost_categories", categories)
+        if self.hypothetical_calls_saved < 0:
+            raise ValueError("hypothetical_calls_saved must be non-negative")
+        if not isinstance(self.outcome, CoverageShadowOutcome):
+            raise TypeError("outcome must be a CoverageShadowOutcome")
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageShadowReport:
+    candidates: tuple[CoverageShadowCandidate, ...] = ()
+
+    def __post_init__(self) -> None:
+        candidates = tuple(self.candidates)
+        if not all(isinstance(item, CoverageShadowCandidate) for item in candidates):
+            raise TypeError("candidates must contain CoverageShadowCandidate values")
+        object.__setattr__(self, "candidates", candidates)
+
+    @property
+    def safe_candidates(self) -> int:
+        return sum(item.outcome is CoverageShadowOutcome.SAFE for item in self.candidates)
+
+    @property
+    def unsafe_candidates(self) -> int:
+        return len(self.candidates) - self.safe_candidates
+
+    @property
+    def hypothetical_calls_saved(self) -> int:
+        return sum(
+            item.hypothetical_calls_saved
+            for item in self.candidates
+            if item.outcome is CoverageShadowOutcome.SAFE
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CriterionEvaluationRun:
     """Fault-tolerant aggregate of valid criterion results and technical errors."""
 
@@ -574,6 +652,7 @@ class CriterionEvaluationRun:
     call_stats: CriterionEvaluatorCallStats = field(
         default_factory=CriterionEvaluatorCallStats
     )
+    coverage_shadow: CoverageShadowReport = field(default_factory=CoverageShadowReport)
 
     def __post_init__(self) -> None:
         if self.evaluation_result is not None and not isinstance(
@@ -597,6 +676,8 @@ class CriterionEvaluationRun:
         object.__setattr__(self, "decisions", decisions)
         if not isinstance(self.call_stats, CriterionEvaluatorCallStats):
             raise TypeError("call_stats must be CriterionEvaluatorCallStats")
+        if not isinstance(self.coverage_shadow, CoverageShadowReport):
+            raise TypeError("coverage_shadow must be a CoverageShadowReport")
         if self.evaluation_result is None and provenance:
             raise ValueError("issue provenance requires an evaluation result")
         if (
@@ -627,13 +708,53 @@ def build_evaluation_criteria(
 ) -> tuple[EvaluationCriterion, ...]:
     """Build stable atomic checks from scenario and canonical contracts."""
 
+    required_ids = expectation.required_criterion_ids or (None,) * len(
+        expectation.required_behaviors
+    )
+    forbidden_ids = expectation.forbidden_criterion_ids or (None,) * len(
+        expectation.forbidden_behaviors
+    )
+    canonical_ids = specification.canonical_rule_ids or (None,) * len(
+        specification.business_rules
+    )
+    declared_canonical_ids = {
+        item for item in canonical_ids if isinstance(item, CanonicalRuleId)
+    }
+    coverage_canonical_ids = {
+        criterion_id
+        for coverage in expectation.coverage
+        for criterion_id in (
+            coverage.removed_criterion_id,
+            *coverage.covering_criterion_ids,
+        )
+        if isinstance(criterion_id, CanonicalRuleId)
+    }
+    if coverage_canonical_ids - declared_canonical_ids:
+        raise ValueError("coverage references unknown canonical rule IDs")
+
     criteria = [
-        EvaluationCriterion(kind=CriterionKind.REQUIRED, text=behavior)
-        for behavior in expectation.required_behaviors
+        EvaluationCriterion(
+            kind=CriterionKind.REQUIRED,
+            text=behavior,
+            semantic_id=criterion_id,
+        )
+        for behavior, criterion_id in zip(
+            expectation.required_behaviors,
+            required_ids,
+            strict=True,
+        )
     ]
     criteria.extend(
-        EvaluationCriterion(kind=CriterionKind.FORBIDDEN, text=behavior)
-        for behavior in expectation.forbidden_behaviors
+        EvaluationCriterion(
+            kind=CriterionKind.FORBIDDEN,
+            text=behavior,
+            semantic_id=criterion_id,
+        )
+        for behavior, criterion_id in zip(
+            expectation.forbidden_behaviors,
+            forbidden_ids,
+            strict=True,
+        )
     )
     conditional_by_source = {
         definition.source_rule: definition
@@ -643,7 +764,11 @@ def build_evaluation_criteria(
         definition.source_rule: definition
         for definition in specification.routing_rules
     }
-    for rule in specification.business_rules:
+    for rule, canonical_id in zip(
+        specification.business_rules,
+        canonical_ids,
+        strict=True,
+    ):
         definition = conditional_by_source.get(rule)
         if definition is None:
             criteria.append(
@@ -651,6 +776,7 @@ def build_evaluation_criteria(
                     kind=CriterionKind.CANONICAL_RULE,
                     text=rule,
                     routing=routing_by_source.get(rule),
+                    semantic_id=canonical_id,
                 )
             )
             continue
@@ -662,6 +788,7 @@ def build_evaluation_criteria(
                 conditions=definition.conditions,
                 applicability=definition.applicability,
                 routing=routing_by_source.get(rule),
+                semantic_id=canonical_id,
             )
         )
     return tuple(criteria)
@@ -755,13 +882,23 @@ class CriterionLLMEvaluator:
             )
             evaluation_result = aggregate.evaluation_result
             issue_provenance = aggregate.issue_provenance
+        call_stats = telemetry.snapshot()
+        coverage_shadow = _build_coverage_shadow_report(
+            scenario=scenario,
+            conversation=conversation,
+            decisions=tuple(decisions),
+            errors=tuple(errors),
+            evaluation_result=evaluation_result,
+            call_stats=call_stats,
+        )
         return CriterionEvaluationRun(
             evaluation_result=evaluation_result,
             criterion_errors=tuple(errors),
             complete=not errors,
             issue_provenance=issue_provenance,
             decisions=tuple(decisions),
-            call_stats=telemetry.snapshot(),
+            call_stats=call_stats,
+            coverage_shadow=coverage_shadow,
         )
 
     def _evaluate_criterion(
@@ -1096,6 +1233,117 @@ class CriterionLLMEvaluator:
             criterion=criterion,
             attempt_errors=tuple(errors),
         )
+
+
+def _build_coverage_shadow_report(
+    *,
+    scenario: Scenario,
+    conversation: Conversation,
+    decisions: tuple[CriterionEvaluationDecision, ...],
+    errors: tuple[CriterionEvaluationError, ...],
+    evaluation_result: EvaluationResult | None,
+    call_stats: CriterionEvaluatorCallStats,
+) -> CoverageShadowReport:
+    """Counterfactually remove only explicitly covered criteria after evaluation."""
+
+    decisions_by_id = {
+        decision.criterion.semantic_id: decision
+        for decision in decisions
+        if decision.criterion.semantic_id is not None
+    }
+    error_ids = {
+        error.criterion.semantic_id
+        for error in errors
+        if error.criterion.semantic_id is not None
+    }
+    calls_by_id = {
+        stats.semantic_id: stats.total_provider_calls
+        for stats in call_stats.criteria
+        if stats.semantic_id is not None
+    }
+    actual_categories = (
+        frozenset(issue.category for issue in evaluation_result.issues)
+        if evaluation_result is not None
+        else frozenset()
+    )
+    candidates: list[CoverageShadowCandidate] = []
+    for coverage in scenario.expectation.coverage:
+        removed = decisions_by_id.get(coverage.removed_criterion_id)
+        covering = tuple(
+            decisions_by_id.get(criterion_id)
+            for criterion_id in coverage.covering_criterion_ids
+        )
+        referenced_ids = {
+            coverage.removed_criterion_id,
+            *coverage.covering_criterion_ids,
+        }
+        references_resolved = (
+            removed is not None
+            and all(item is not None for item in covering)
+            and not (referenced_ids & error_ids)
+        )
+        hypothetical_result: EvaluationResult | None = None
+        if references_resolved and evaluation_result is not None:
+            retained = tuple(
+                decision
+                for decision in decisions
+                if decision.criterion.semantic_id != coverage.removed_criterion_id
+            )
+            hypothetical_result = _aggregate_valid_results(
+                criterion_results=tuple(
+                    (decision.criterion, decision.result) for decision in retained
+                ),
+                total_criteria=len(retained),
+            ).evaluation_result
+        hypothetical_categories = (
+            frozenset(issue.category for issue in hypothetical_result.issues)
+            if hypothetical_result is not None
+            else frozenset()
+        )
+        lost_categories = actual_categories - hypothetical_categories
+        verdict_changed = (
+            hypothetical_result is None
+            or evaluation_result is None
+            or hypothetical_result.verdict is not evaluation_result.verdict
+        )
+        covering_preserves_failure = True
+        if removed is not None and removed.result.status is CriterionEvaluationStatus.FAIL:
+            covering_preserves_failure = any(
+                item is not None
+                and item.result.status is CriterionEvaluationStatus.FAIL
+                and item.result.category is removed.result.category
+                for item in covering
+            )
+        safe = (
+            references_resolved
+            and not verdict_changed
+            and not lost_categories
+            and covering_preserves_failure
+        )
+        candidates.append(
+            CoverageShadowCandidate(
+                scenario_id=scenario.id,
+                conversation_id=conversation.id,
+                coverage=coverage,
+                removed_status=(removed.result.status if removed is not None else None),
+                covering_statuses=tuple(
+                    item.result.status if item is not None else None
+                    for item in covering
+                ),
+                verdict_changed=verdict_changed,
+                lost_categories=lost_categories,
+                hypothetical_calls_saved=calls_by_id.get(
+                    coverage.removed_criterion_id,
+                    0,
+                ),
+                outcome=(
+                    CoverageShadowOutcome.SAFE
+                    if safe
+                    else CoverageShadowOutcome.UNSAFE
+                ),
+            )
+        )
+    return CoverageShadowReport(candidates=tuple(candidates))
 
 
 def parse_criterion_evaluation_response(

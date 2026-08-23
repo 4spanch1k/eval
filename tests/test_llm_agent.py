@@ -62,6 +62,9 @@ class LLMAgentAdapterTests(unittest.TestCase):
                 required_behaviors=("EVALUATION_SECRET_REQUIRED",),
                 forbidden_behaviors=("EVALUATION_SECRET_FORBIDDEN",),
                 expected_outcome="EVALUATION_SECRET_OUTCOME",
+                required_criterion_ids=(),
+                forbidden_criterion_ids=(),
+                coverage=(),
             ),
         )
         provider = FakeLLMProvider([agent_json("Назовите номер заказа.")])

@@ -14,6 +14,7 @@ from eval_core.criterion_evaluator import (
     CriterionEvaluationRun,
     CriterionIssueProvenance,
     CriterionLLMEvaluator,
+    CoverageShadowReport,
     NotApplicableResolution,
 )
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
@@ -215,6 +216,7 @@ class BenchmarkEvaluationObservation:
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
     criterion_decisions: tuple[CriterionEvaluationDecision, ...] = ()
     call_stats: CriterionEvaluatorCallStats | None = None
+    coverage_shadow: CoverageShadowReport = CoverageShadowReport()
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, BenchmarkOutcome):
@@ -259,6 +261,8 @@ class BenchmarkEvaluationObservation:
             CriterionEvaluatorCallStats,
         ):
             raise TypeError("call_stats must be CriterionEvaluatorCallStats or None")
+        if not isinstance(self.coverage_shadow, CoverageShadowReport):
+            raise TypeError("coverage_shadow must be a CoverageShadowReport")
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +280,7 @@ class FixtureBenchmarkResult:
     issue_provenance: tuple[CriterionIssueProvenance, ...] = ()
     criterion_decisions: tuple[CriterionEvaluationDecision, ...] = ()
     call_stats: CriterionEvaluatorCallStats | None = None
+    coverage_shadow: CoverageShadowReport = CoverageShadowReport()
 
     @property
     def verdict_correct(self) -> bool:
@@ -330,6 +335,7 @@ class BenchmarkCallStats:
     canonical_decision_costs: tuple[CriterionDecisionCostSummary, ...]
     canonical_rule_matrix: tuple[CanonicalRuleDecisionRow, ...]
     routing_shadow: RoutingShadowReport
+    coverage_shadow: CoverageShadowReport
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -371,6 +377,8 @@ class BenchmarkCallStats:
         object.__setattr__(self, "canonical_rule_matrix", matrix)
         if not isinstance(self.routing_shadow, RoutingShadowReport):
             raise TypeError("routing_shadow must be a RoutingShadowReport")
+        if not isinstance(self.coverage_shadow, CoverageShadowReport):
+            raise TypeError("coverage_shadow must be a CoverageShadowReport")
         matrix_cells = tuple(cell for row in matrix for cell in row.cells)
         if sum(item.decisions for item in decision_costs) != len(matrix_cells):
             raise ValueError("canonical decision counts must equal matrix cells")
@@ -476,6 +484,7 @@ def calculate_observation_benchmark_report(
                 issue_provenance=observation.issue_provenance,
                 criterion_decisions=observation.criterion_decisions,
                 call_stats=observation.call_stats,
+                coverage_shadow=observation.coverage_shadow,
             )
         )
 
@@ -529,6 +538,13 @@ def calculate_observation_benchmark_report(
                 canonical_cells=canonical_cells,
                 total_provider_calls=sum(calls_per_fixture),
             ),
+            coverage_shadow=CoverageShadowReport(
+                candidates=tuple(
+                    candidate
+                    for result in results
+                    for candidate in result.coverage_shadow.candidates
+                )
+            ),
         )
 
     return EvaluatorBenchmarkReport(
@@ -567,6 +583,7 @@ def observation_from_criterion_run(run: CriterionEvaluationRun) -> BenchmarkEval
         issue_provenance=run.issue_provenance,
         criterion_decisions=run.decisions,
         call_stats=run.call_stats,
+        coverage_shadow=run.coverage_shadow,
     )
 
 

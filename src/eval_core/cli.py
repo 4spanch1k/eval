@@ -358,6 +358,7 @@ def _print_criterion_evaluation_run(
     if show_call_stats:
         print("")
         _print_call_stats(run.call_stats)
+        _print_coverage_shadow(run.coverage_shadow)
     return 0 if run.complete else 1
 
 
@@ -479,6 +480,7 @@ def _print_benchmark_report(
                 f"- {fixture.fixture_id}: {fixture.hypothetical_provider_calls} "
                 f"(saved {fixture.hypothetical_calls_saved})"
             )
+        _print_coverage_shadow(stats.coverage_shadow)
     return 0
 
 
@@ -524,6 +526,50 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
             print("  decision source: DETERMINISTIC_STRUCTURAL_SKIP")
             print(f"  routing signal: {criterion.structural_skip_signal.name}")
             print(f"  routing reason: {criterion.structural_skip_reason}")
+
+
+def _print_coverage_shadow(report: object) -> None:
+    from eval_core.criterion_evaluator import CoverageShadowReport
+
+    if not isinstance(report, CoverageShadowReport):
+        raise TypeError("report must be a CoverageShadowReport")
+    print("\nCoverage shadow")
+    print(f"candidates: {len(report.candidates)}")
+    print(f"safe candidates this run: {report.safe_candidates}")
+    print(f"unsafe candidates: {report.unsafe_candidates}")
+    print(f"hypothetical calls saved: {report.hypothetical_calls_saved}")
+    for candidate in report.candidates:
+        coverage = candidate.coverage
+        print(f"- evaluation: {candidate.conversation_id}")
+        print(f"  scenario: {candidate.scenario_id}")
+        print(f"  removed criterion id: {coverage.removed_criterion_id.name}")
+        print(
+            "  covering criterion ids: "
+            + ", ".join(item.name for item in coverage.covering_criterion_ids)
+        )
+        print(f"  coverage direction: {coverage.direction.name}")
+        print(
+            "  actual status: "
+            + (candidate.removed_status.name if candidate.removed_status else "ERROR")
+        )
+        print(
+            "  covering decisions: "
+            + ", ".join(
+                item.name if item is not None else "ERROR"
+                for item in candidate.covering_statuses
+            )
+        )
+        print(f"  verdict changed: {'yes' if candidate.verdict_changed else 'no'}")
+        print(
+            "  lost categories: "
+            + (
+                ", ".join(sorted(item.name for item in candidate.lost_categories))
+                if candidate.lost_categories
+                else "none"
+            )
+        )
+        print(f"  coverage outcome: {candidate.outcome.name}")
+        print(f"  hypothetical calls saved: {candidate.hypothetical_calls_saved}")
 
 
 def _format_criterion_outcome(outcome: BenchmarkCriterionOutcome) -> str:

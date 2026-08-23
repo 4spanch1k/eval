@@ -634,6 +634,23 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report.complete_runs, 4)
         self.assertEqual(report.criterion_error_count, 0)
 
+    def test_v2_benchmark_aggregates_explicit_coverage_shadow(self) -> None:
+        responses = passing_frozen_criterion_responses()
+        provider = FakeLLMProvider(responses)
+
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(provider=provider)
+        )
+
+        stats = report.call_stats
+        assert stats is not None
+        coverage = stats.coverage_shadow
+        self.assertEqual(len(coverage.candidates), 4)
+        self.assertEqual(coverage.safe_candidates, 4)
+        self.assertEqual(coverage.unsafe_candidates, 0)
+        self.assertEqual(coverage.hypothetical_calls_saved, 4)
+        self.assertEqual(len(provider.prompts), stats.total_provider_calls)
+
     def test_v2_benchmark_aggregates_canonical_decision_cost_matrix(self) -> None:
         report = run_criterion_evaluator_benchmark(
             evaluator=CriterionLLMEvaluator(
@@ -858,6 +875,10 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("FAIL routed IRRELEVANT: 0", rendered)
         self.assertIn("hypothetical calls saved:", rendered)
         self.assertIn("hypothetical calls per fixture:", rendered)
+        self.assertIn("Coverage shadow", rendered)
+        self.assertIn("candidates: 4", rendered)
+        self.assertIn("safe candidates this run: 4", rendered)
+        self.assertIn("coverage outcome: SAFE", rendered)
         self.assertNotIn("Complete public transcript", rendered)
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:

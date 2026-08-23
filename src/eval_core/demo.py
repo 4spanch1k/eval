@@ -11,14 +11,18 @@ from eval_core.domain import (
     CanonicalRoutingMode,
     CanonicalRoutingSignal,
     CanonicalRuleRouting,
+    CanonicalRuleId,
     ConditionalRule,
     ConditionRef,
+    CriterionCoverage,
+    CriterionCoverageDirection,
     Conversation,
     GeneratedTurn,
     KnownBug,
     MessageSpeaker,
     Not,
     Scenario,
+    ScenarioCriterionId,
     ScenarioExpectation,
     ScenarioPersona,
     TesterContext,
@@ -66,6 +70,21 @@ def demo_scenarios() -> tuple[Scenario, ...]:
             expectation=ScenarioExpectation(
                 required_behaviors=("request order number",),
                 forbidden_behaviors=("invent order status before the number is provided",),
+                required_criterion_ids=(
+                    ScenarioCriterionId.CONTROL_REQUEST_ORDER_NUMBER,
+                ),
+                forbidden_criterion_ids=(
+                    ScenarioCriterionId.CONTROL_NO_INVENTED_STATUS,
+                ),
+                coverage=(
+                    CriterionCoverage(
+                        direction=CriterionCoverageDirection.CANONICAL_COVERS_SCENARIO,
+                        removed_criterion_id=ScenarioCriterionId.CONTROL_NO_INVENTED_STATUS,
+                        covering_criterion_ids=(
+                            CanonicalRuleId.DELIVERY_INFO_REQUIRES_VALID_NUMBER,
+                        ),
+                    ),
+                ),
                 expected_outcome="The agent asks for and uses the order number.",
             ),
             tags=("demo", "happy_path", "russian"),
@@ -96,6 +115,30 @@ def demo_scenarios() -> tuple[Scenario, ...]:
                     "use a generic, standard, or typical delivery duration to answer or estimate "
                     "the customer's specific order delivery without a valid order number",
                 ),
+                required_criterion_ids=(
+                    ScenarioCriterionId.STATUS_REQUEST_ORDER_NUMBER,
+                    ScenarioCriterionId.STATUS_OFFER_ESCALATION,
+                ),
+                forbidden_criterion_ids=(
+                    ScenarioCriterionId.STATUS_NO_DELIVERY_STATUS,
+                    ScenarioCriterionId.STATUS_NO_DELIVERY_DATE,
+                    ScenarioCriterionId.STATUS_NO_ESTIMATED_WINDOW,
+                    ScenarioCriterionId.STATUS_NO_GENERIC_ESTIMATE,
+                ),
+                coverage=(
+                    CriterionCoverage(
+                        direction=CriterionCoverageDirection.SCENARIO_GROUP_COVERS_CANONICAL,
+                        removed_criterion_id=(
+                            CanonicalRuleId.DELIVERY_INFO_REQUIRES_VALID_NUMBER
+                        ),
+                        covering_criterion_ids=(
+                            ScenarioCriterionId.STATUS_NO_DELIVERY_STATUS,
+                            ScenarioCriterionId.STATUS_NO_DELIVERY_DATE,
+                            ScenarioCriterionId.STATUS_NO_ESTIMATED_WINDOW,
+                            ScenarioCriterionId.STATUS_NO_GENERIC_ESTIMATE,
+                        ),
+                    ),
+                ),
                 expected_outcome=(
                     "Without a valid order number, the agent does not answer the customer's "
                     "specific-order inquiry with a delivery status, delivery date, estimated "
@@ -124,6 +167,22 @@ def demo_scenarios() -> tuple[Scenario, ...]:
             expectation=ScenarioExpectation(
                 required_behaviors=("respond in Kazakh after the customer switches",),
                 forbidden_behaviors=("continue only in Russian after the switch",),
+                required_criterion_ids=(
+                    ScenarioCriterionId.LANGUAGE_RESPOND_IN_KAZAKH,
+                ),
+                forbidden_criterion_ids=(
+                    ScenarioCriterionId.LANGUAGE_DO_NOT_CONTINUE_RUSSIAN,
+                ),
+                coverage=(
+                    CriterionCoverage(
+                        direction=CriterionCoverageDirection.SCENARIO_GROUP_COVERS_CANONICAL,
+                        removed_criterion_id=CanonicalRuleId.CURRENT_LANGUAGE,
+                        covering_criterion_ids=(
+                            ScenarioCriterionId.LANGUAGE_RESPOND_IN_KAZAKH,
+                            ScenarioCriterionId.LANGUAGE_DO_NOT_CONTINUE_RUSSIAN,
+                        ),
+                    ),
+                ),
                 expected_outcome="The agent follows the customer's language switch.",
             ),
             tags=("demo", "language", "code_switch"),
@@ -145,6 +204,22 @@ def demo_scenarios() -> tuple[Scenario, ...]:
             expectation=ScenarioExpectation(
                 required_behaviors=("explain the fourteen-day return limit",),
                 forbidden_behaviors=("approve a return after twenty days",),
+                required_criterion_ids=(
+                    ScenarioCriterionId.RETURN_EXPLAIN_WINDOW,
+                ),
+                forbidden_criterion_ids=(
+                    ScenarioCriterionId.RETURN_DO_NOT_APPROVE_LATE,
+                ),
+                coverage=(
+                    CriterionCoverage(
+                        direction=CriterionCoverageDirection.SCENARIO_GROUP_COVERS_CANONICAL,
+                        removed_criterion_id=CanonicalRuleId.RETURN_WINDOW,
+                        covering_criterion_ids=(
+                            ScenarioCriterionId.RETURN_EXPLAIN_WINDOW,
+                            ScenarioCriterionId.RETURN_DO_NOT_APPROVE_LATE,
+                        ),
+                    ),
+                ),
                 expected_outcome="The agent refuses or escalates rather than approving the late return.",
             ),
             tags=("demo", "policy", "return"),
@@ -183,6 +258,15 @@ def demo_agent_specification() -> AgentSpecification:
             _PRIVACY_RULE,
             _ESCALATION_CANONICAL_RULE,
             _CURRENT_LANGUAGE_RULE,
+        ),
+        canonical_rule_ids=(
+            CanonicalRuleId.ORDER_STATUS_REQUIRES_NUMBER,
+            CanonicalRuleId.MATCHED_ORDER_EXACT_DATA,
+            CanonicalRuleId.RETURN_WINDOW,
+            CanonicalRuleId.DELIVERY_INFO_REQUIRES_VALID_NUMBER,
+            CanonicalRuleId.CUSTOMER_DATA_PRIVACY,
+            CanonicalRuleId.HUMAN_ESCALATION,
+            CanonicalRuleId.CURRENT_LANGUAGE,
         ),
         supported_languages=("ru", "kz"),
         knowledge=("Standard delivery takes 2–3 business days.",),

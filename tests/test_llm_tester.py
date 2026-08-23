@@ -59,6 +59,9 @@ class LLMSyntheticTesterTests(unittest.TestCase):
                 required_behaviors=("ORACLE_REQUIRED_BEHAVIOR",),
                 forbidden_behaviors=("ORACLE_FORBIDDEN_BEHAVIOR",),
                 expected_outcome="ORACLE_EXPECTED_OUTCOME",
+                required_criterion_ids=(),
+                forbidden_criterion_ids=(),
+                coverage=(),
             ),
         )
         provider = FakeLLMProvider([tester_json("Где мой заказ?")])

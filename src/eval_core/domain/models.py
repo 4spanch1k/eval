@@ -7,16 +7,19 @@ from eval_core.domain.enums import (
     AgentKind,
     CanonicalRoutingMode,
     CanonicalRoutingSignal,
+    CanonicalRuleId,
     ConversationEndReason,
     ConversationStatus,
     CriterionApplicabilityMode,
     CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
+    CriterionCoverageDirection,
     CriterionKind,
     EvaluationStatus,
     IssueCategory,
     MessageSpeaker,
     RegressionOutcome,
+    ScenarioCriterionId,
     Severity,
     TestRunStatus,
 )
@@ -66,16 +69,81 @@ class TesterContext:
 
 
 @dataclass(frozen=True, slots=True)
+class CriterionCoverage:
+    """Explicit semantic coverage declaration; never inferred from criterion text."""
+
+    direction: CriterionCoverageDirection
+    removed_criterion_id: CanonicalRuleId | ScenarioCriterionId
+    covering_criterion_ids: tuple[CanonicalRuleId | ScenarioCriterionId, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.direction, CriterionCoverageDirection):
+            raise TypeError("direction must be a CriterionCoverageDirection")
+        covering = tuple(self.covering_criterion_ids)
+        if not covering or len(covering) != len(set(covering)):
+            raise ValueError("covering_criterion_ids must be non-empty and unique")
+        if self.direction is CriterionCoverageDirection.CANONICAL_COVERS_SCENARIO:
+            valid = (
+                isinstance(self.removed_criterion_id, ScenarioCriterionId)
+                and all(isinstance(item, CanonicalRuleId) for item in covering)
+            )
+        else:
+            valid = (
+                isinstance(self.removed_criterion_id, CanonicalRuleId)
+                and all(isinstance(item, ScenarioCriterionId) for item in covering)
+            )
+        if not valid:
+            raise TypeError("coverage direction and criterion ID types do not match")
+        object.__setattr__(self, "covering_criterion_ids", covering)
+
+
+@dataclass(frozen=True, slots=True)
 class ScenarioExpectation:
     required_behaviors: tuple[str, ...] = ()
     forbidden_behaviors: tuple[str, ...] = ()
     expected_outcome: str = ""
+    required_criterion_ids: tuple[ScenarioCriterionId, ...] = ()
+    forbidden_criterion_ids: tuple[ScenarioCriterionId, ...] = ()
+    coverage: tuple[CriterionCoverage, ...] = ()
 
     def __post_init__(self) -> None:
         required = tuple(_require_text(item, "required_behaviors item") for item in self.required_behaviors)
         forbidden = tuple(_require_text(item, "forbidden_behaviors item") for item in self.forbidden_behaviors)
         object.__setattr__(self, "required_behaviors", required)
         object.__setattr__(self, "forbidden_behaviors", forbidden)
+        required_ids = tuple(self.required_criterion_ids)
+        forbidden_ids = tuple(self.forbidden_criterion_ids)
+        for ids, behaviors, field_name in (
+            (required_ids, required, "required_criterion_ids"),
+            (forbidden_ids, forbidden, "forbidden_criterion_ids"),
+        ):
+            if ids and len(ids) != len(behaviors):
+                raise ValueError(f"{field_name} must align with its behaviors")
+            if not all(isinstance(item, ScenarioCriterionId) for item in ids):
+                raise TypeError(f"{field_name} must contain ScenarioCriterionId values")
+        declared_ids = (*required_ids, *forbidden_ids)
+        if len(declared_ids) != len(set(declared_ids)):
+            raise ValueError("scenario criterion IDs must be unique")
+        coverage = tuple(self.coverage)
+        if not all(isinstance(item, CriterionCoverage) for item in coverage):
+            raise TypeError("coverage must contain CriterionCoverage values")
+        scenario_references = {
+            criterion_id
+            for item in coverage
+            for criterion_id in (
+                item.removed_criterion_id,
+                *item.covering_criterion_ids,
+            )
+            if isinstance(criterion_id, ScenarioCriterionId)
+        }
+        if scenario_references - set(declared_ids):
+            raise ValueError("coverage references unknown scenario criterion IDs")
+        removed_ids = tuple(item.removed_criterion_id for item in coverage)
+        if len(removed_ids) != len(set(removed_ids)):
+            raise ValueError("coverage candidates must remove unique criteria")
+        object.__setattr__(self, "required_criterion_ids", required_ids)
+        object.__setattr__(self, "forbidden_criterion_ids", forbidden_ids)
+        object.__setattr__(self, "coverage", coverage)
         if self.expected_outcome:
             object.__setattr__(self, "expected_outcome", _require_text(self.expected_outcome, "expected_outcome"))
 
@@ -290,6 +358,7 @@ class AgentSpecification:
     knowledge: tuple[str, ...] = ()
     conditional_rules: tuple[ConditionalRule, ...] = ()
     routing_rules: tuple[CanonicalRuleRouting, ...] = ()
+    canonical_rule_ids: tuple[CanonicalRuleId, ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in ("id", "name", "role"):
@@ -320,6 +389,14 @@ class AgentSpecification:
         if any(rule not in self.business_rules for rule in routing_sources):
             raise ValueError("routing_rules must reference existing business_rules")
         object.__setattr__(self, "routing_rules", routing_rules)
+        canonical_rule_ids = tuple(self.canonical_rule_ids)
+        if canonical_rule_ids and len(canonical_rule_ids) != len(self.business_rules):
+            raise ValueError("canonical_rule_ids must align with business_rules")
+        if not all(isinstance(item, CanonicalRuleId) for item in canonical_rule_ids):
+            raise TypeError("canonical_rule_ids must contain CanonicalRuleId values")
+        if len(canonical_rule_ids) != len(set(canonical_rule_ids)):
+            raise ValueError("canonical_rule_ids must be unique")
+        object.__setattr__(self, "canonical_rule_ids", canonical_rule_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +553,7 @@ class EvaluationCriterion:
     conditions: tuple[ApplicabilityCondition, ...] = ()
     applicability: ApplicabilityExpression | None = None
     routing: CanonicalRuleRouting | None = None
+    semantic_id: CanonicalRuleId | ScenarioCriterionId | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, CriterionKind):
@@ -490,6 +568,12 @@ class EvaluationCriterion:
             raise TypeError("routing must be CanonicalRuleRouting or None")
         if self.routing is not None and self.kind is not CriterionKind.CANONICAL_RULE:
             raise ValueError("only canonical criteria may define routing metadata")
+        if self.semantic_id is not None:
+            if self.kind is CriterionKind.CANONICAL_RULE:
+                if not isinstance(self.semantic_id, CanonicalRuleId):
+                    raise TypeError("canonical criteria require CanonicalRuleId")
+            elif not isinstance(self.semantic_id, ScenarioCriterionId):
+                raise TypeError("scenario criteria require ScenarioCriterionId")
         conditions = tuple(self.conditions)
         if not all(isinstance(item, ApplicabilityCondition) for item in conditions):
             raise TypeError("conditions must contain ApplicabilityCondition values")
