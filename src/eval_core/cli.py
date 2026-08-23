@@ -432,6 +432,11 @@ def _print_benchmark_report(
         print(f"applicability-condition calls: {stats.applicability_condition_calls}")
         print(f"compliance calls: {stats.compliance_calls}")
         print(f"retry calls: {stats.retry_calls}")
+        print(f"coverage dedup skips: {stats.coverage_dedup_skips}")
+        print(
+            "provider calls saved by coverage dedup: "
+            f"{stats.provider_calls_saved_by_coverage_dedup}"
+        )
         print("\nCanonical decision-cost matrix")
         for row in stats.canonical_rule_matrix:
             print(f"Rule: {row.criterion_text}")
@@ -491,6 +496,11 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
     print(f"retry calls: {stats.retry_calls}")
     print(f"applicability-condition calls: {stats.applicability_condition_calls}")
     print(f"compliance calls: {stats.compliance_calls}")
+    print(f"coverage dedup skips: {stats.coverage_dedup_skips}")
+    print(
+        "provider calls saved by coverage dedup: "
+        f"{stats.provider_calls_saved_by_coverage_dedup}"
+    )
     print("calls by criterion kind:")
     for item in stats.calls_by_criterion_kind:
         print(f"- {item.criterion_kind.name}: {item.provider_calls}")
@@ -507,9 +517,16 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
         )
         print(f"  attempts used: {criterion.attempts_used}")
         print(f"  total provider calls: {criterion.total_provider_calls}")
+        print(f"  execution disposition: {criterion.execution_disposition.name}")
         print(
             "  final decision: "
-            f"{criterion.final_status.name if criterion.final_status else 'ERROR'}"
+            + (
+                "SKIPPED"
+                if criterion.coverage_dedup_direction is not None
+                else criterion.final_status.name
+                if criterion.final_status is not None
+                else "ERROR"
+            )
         )
         print(
             "  applicability: "
@@ -526,6 +543,22 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
             print("  decision source: DETERMINISTIC_STRUCTURAL_SKIP")
             print(f"  routing signal: {criterion.structural_skip_signal.name}")
             print(f"  routing reason: {criterion.structural_skip_reason}")
+        if criterion.coverage_dedup_direction is not None:
+            print(
+                "  covering criterion ids: "
+                + ", ".join(
+                    item.name for item in criterion.coverage_dedup_covering_ids
+                )
+            )
+            print(
+                "  coverage direction: "
+                f"{criterion.coverage_dedup_direction.name}"
+            )
+            print(f"  skip reason: {criterion.coverage_dedup_reason}")
+            print(
+                "  provider calls saved: "
+                f"{criterion.coverage_dedup_calls_saved}"
+            )
 
 
 def _print_coverage_shadow(report: object) -> None:

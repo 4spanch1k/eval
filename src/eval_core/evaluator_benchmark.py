@@ -23,6 +23,7 @@ from eval_core.domain import (
     ConversationStatus,
     CriterionApplicabilityStatus,
     CriterionKind,
+    CriterionExecutionDisposition,
     EvaluationResult,
     EvaluationStatus,
     EvaluatorBenchmarkTruth,
@@ -47,6 +48,7 @@ class BenchmarkCriterionOutcome(StrEnum):
     FAIL = "fail"
     NOT_APPLICABLE = "not_applicable"
     ERROR = "error"
+    COVERAGE_DEDUP = "coverage_dedup"
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,6 +338,8 @@ class BenchmarkCallStats:
     canonical_rule_matrix: tuple[CanonicalRuleDecisionRow, ...]
     routing_shadow: RoutingShadowReport
     coverage_shadow: CoverageShadowReport
+    coverage_dedup_skips: int
+    provider_calls_saved_by_coverage_dedup: int
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -345,6 +349,8 @@ class BenchmarkCallStats:
             "applicability_condition_calls",
             "compliance_calls",
             "retry_calls",
+            "coverage_dedup_skips",
+            "provider_calls_saved_by_coverage_dedup",
         ):
             value = getattr(self, field_name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -545,6 +551,13 @@ def calculate_observation_benchmark_report(
                     for candidate in result.coverage_shadow.candidates
                 )
             ),
+            coverage_dedup_skips=sum(
+                item.coverage_dedup_skips for item in telemetry
+            ),
+            provider_calls_saved_by_coverage_dedup=sum(
+                item.provider_calls_saved_by_coverage_dedup
+                for item in telemetry
+            ),
         )
 
     return EvaluatorBenchmarkReport(
@@ -629,7 +642,12 @@ def _canonical_rule_cell(
     fixture_id: str,
     criterion: CriterionCallStats,
 ) -> CanonicalRuleDecisionCell:
-    if criterion.evaluation_error:
+    if (
+        criterion.execution_disposition
+        is CriterionExecutionDisposition.COVERAGE_DEDUP
+    ):
+        outcome = BenchmarkCriterionOutcome.COVERAGE_DEDUP
+    elif criterion.evaluation_error:
         outcome = BenchmarkCriterionOutcome.ERROR
     else:
         assert criterion.final_status is not None

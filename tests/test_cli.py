@@ -18,6 +18,7 @@ from eval_core.domain import (
     AllOf,
     AnyOf,
     ConditionRef,
+    CriterionCoverageActivation,
     Conversation,
     ConversationStatus,
     Not,
@@ -41,8 +42,14 @@ def passing_criterion_response(prompt: str) -> str:
 def criterion_count_for_fixture(fixture_id: str) -> int:
     fixture = frozen_evaluator_fixture_by_id(fixture_id)
     scenario = demo_scenario_by_id(fixture.scenario_id)
-    return len(
-        build_evaluation_criteria(
+    active_removed_ids = {
+        coverage.removed_criterion_id
+        for coverage in scenario.expectation.coverage
+        if coverage.activation is CriterionCoverageActivation.ACTIVE
+    }
+    return sum(
+        criterion.semantic_id not in active_removed_ids
+        for criterion in build_evaluation_criteria(
             expectation=scenario.expectation,
             specification=demo_agent_specification(),
         )
@@ -64,7 +71,14 @@ def criterion_call_count_for_fixture(fixture_id: str) -> int:
         status=ConversationStatus.COMPLETED,
     )
     total = 0
+    active_removed_ids = {
+        coverage.removed_criterion_id
+        for coverage in scenario.expectation.coverage
+        if coverage.activation is CriterionCoverageActivation.ACTIVE
+    }
     for criterion in criteria:
+        if criterion.semantic_id in active_removed_ids:
+            continue
         if structural_skip_for_canonical_criterion(
             criterion=criterion,
             conversation=conversation,

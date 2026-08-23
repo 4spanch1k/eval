@@ -87,6 +87,17 @@ class CriterionCoverageDirection(StrEnum):
     SCENARIO_GROUP_COVERS_CANONICAL = "scenario_group_covers_canonical"
 
 
+class CriterionCoverageActivation(StrEnum):
+    SHADOW = "shadow"
+    ACTIVE = "active"
+
+
+class CriterionExecutionDisposition(StrEnum):
+    EVALUATED = "evaluated"
+    STRUCTURAL_ROUTING = "structural_routing"
+    COVERAGE_DEDUP = "coverage_dedup"
+
+
 class CanonicalRoutingMode(StrEnum):
     ALWAYS_RELEVANT = "always_relevant"
     SIGNAL_BASED = "signal_based"

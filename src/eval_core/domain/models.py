@@ -14,6 +14,7 @@ from eval_core.domain.enums import (
     CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
     CriterionCoverageDirection,
+    CriterionCoverageActivation,
     CriterionKind,
     EvaluationStatus,
     IssueCategory,
@@ -75,10 +76,13 @@ class CriterionCoverage:
     direction: CriterionCoverageDirection
     removed_criterion_id: CanonicalRuleId | ScenarioCriterionId
     covering_criterion_ids: tuple[CanonicalRuleId | ScenarioCriterionId, ...]
+    activation: CriterionCoverageActivation = CriterionCoverageActivation.SHADOW
 
     def __post_init__(self) -> None:
         if not isinstance(self.direction, CriterionCoverageDirection):
             raise TypeError("direction must be a CriterionCoverageDirection")
+        if not isinstance(self.activation, CriterionCoverageActivation):
+            raise TypeError("activation must be a CriterionCoverageActivation")
         covering = tuple(self.covering_criterion_ids)
         if not covering or len(covering) != len(set(covering)):
             raise ValueError("covering_criterion_ids must be non-empty and unique")

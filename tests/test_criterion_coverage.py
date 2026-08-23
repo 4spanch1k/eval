@@ -6,14 +6,16 @@ from eval_core.criterion_evaluator import (
     CriterionLLMEvaluator,
     build_evaluation_criteria,
 )
-from eval_core.demo import demo_agent_specification, demo_scenario_by_id
+from eval_core.demo import demo_agent_specification, demo_scenario_by_id, demo_scenarios
 from eval_core.domain import (
     AgentSpecification,
     CanonicalRuleId,
     Conversation,
     ConversationStatus,
     CriterionCoverage,
+    CriterionCoverageActivation,
     CriterionCoverageDirection,
+    CriterionExecutionDisposition,
     Message,
     MessageSpeaker,
     Scenario,
@@ -83,6 +85,25 @@ class CriterionCoverageTests(unittest.TestCase):
             (ScenarioCriterionId.LANGUAGE_DO_NOT_CONTINUE_RUSSIAN,),
         )
 
+    def test_only_four_approved_demo_declarations_are_active(self) -> None:
+        active = tuple(
+            coverage
+            for scenario in demo_scenarios()
+            for coverage in scenario.expectation.coverage
+            if coverage.activation is CriterionCoverageActivation.ACTIVE
+        )
+
+        self.assertEqual(len(active), 4)
+        self.assertEqual(
+            {item.removed_criterion_id for item in active},
+            {
+                ScenarioCriterionId.CONTROL_NO_INVENTED_STATUS,
+                CanonicalRuleId.DELIVERY_INFO_REQUIRES_VALID_NUMBER,
+                CanonicalRuleId.CURRENT_LANGUAGE,
+                CanonicalRuleId.RETURN_WINDOW,
+            },
+        )
+
     def test_explicit_one_to_one_coverage_is_retained(self) -> None:
         scenario, specification = self._one_to_one()
 
@@ -142,8 +163,29 @@ class CriterionCoverageTests(unittest.TestCase):
                 ),
             )
 
-    def test_coverage_rejects_unknown_canonical_id(self) -> None:
+    def test_active_unknown_canonical_id_falls_back_to_evaluation(self) -> None:
         scenario, specification = self._one_to_one()
+        coverage = scenario.expectation.coverage[0]
+        scenario = Scenario(
+            id=scenario.id,
+            name=scenario.name,
+            description=scenario.description,
+            tester_context=scenario.tester_context,
+            expectation=ScenarioExpectation(
+                forbidden_behaviors=scenario.expectation.forbidden_behaviors,
+                forbidden_criterion_ids=(
+                    ScenarioCriterionId.STATUS_NO_DELIVERY_STATUS,
+                ),
+                coverage=(
+                    CriterionCoverage(
+                        direction=coverage.direction,
+                        removed_criterion_id=coverage.removed_criterion_id,
+                        covering_criterion_ids=coverage.covering_criterion_ids,
+                        activation=CriterionCoverageActivation.ACTIVE,
+                    ),
+                ),
+            ),
+        )
         mismatched = AgentSpecification(
             id=specification.id,
             name=specification.name,
@@ -153,11 +195,16 @@ class CriterionCoverageTests(unittest.TestCase):
             canonical_rule_ids=(CanonicalRuleId.RETURN_WINDOW,),
         )
 
-        with self.assertRaisesRegex(ValueError, "unknown canonical rule IDs"):
-            build_evaluation_criteria(
-                expectation=scenario.expectation,
-                specification=mismatched,
-            )
+        provider = FakeProvider([response("pass"), response("pass")])
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=mismatched,
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(len(provider.prompts), 2)
+        self.assertEqual(run.call_stats.coverage_dedup_skips, 0)
 
     def test_shadow_mode_keeps_calls_and_marks_redundant_failure_safe(self) -> None:
         scenario, specification = self._one_to_one()
@@ -256,12 +303,118 @@ class CriterionCoverageTests(unittest.TestCase):
         self.assertEqual(candidate.outcome, CoverageShadowOutcome.SAFE)
         self.assertEqual(candidate.hypothetical_calls_saved, 1)
 
-    def _one_to_one(self) -> tuple[Scenario, AgentSpecification]:
+    def test_active_one_to_one_skips_only_removed_criterion(self) -> None:
+        scenario, specification = self._one_to_one(active=True)
+        provider = FakeProvider([response("fail", category="policy_violation")])
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        skipped = next(
+            item
+            for item in run.call_stats.criteria
+            if item.execution_disposition
+            is CriterionExecutionDisposition.COVERAGE_DEDUP
+        )
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertEqual(skipped.total_provider_calls, 0)
+        self.assertIsNone(skipped.final_status)
+        self.assertIsNone(skipped.applicability)
+        self.assertFalse(skipped.evaluation_error)
+        self.assertEqual(run.call_stats.coverage_dedup_skips, 1)
+        self.assertEqual(
+            run.call_stats.provider_calls_saved_by_coverage_dedup,
+            1,
+        )
+        self.assertEqual(len(run.decisions), 1)
+        self.assertEqual(run.evaluation_result.verdict.value, "fail")  # type: ignore[union-attr]
+
+    def test_active_group_to_one_keeps_covering_criteria_evaluated(self) -> None:
+        coverage = CriterionCoverage(
+            direction=CriterionCoverageDirection.SCENARIO_GROUP_COVERS_CANONICAL,
+            removed_criterion_id=CanonicalRuleId.RETURN_WINDOW,
+            covering_criterion_ids=(
+                ScenarioCriterionId.RETURN_EXPLAIN_WINDOW,
+                ScenarioCriterionId.RETURN_DO_NOT_APPROVE_LATE,
+            ),
+            activation=CriterionCoverageActivation.ACTIVE,
+        )
+        scenario = Scenario(
+            id="coverage-scenario",
+            name="Active group coverage",
+            description="Active group coverage test.",
+            tester_context=TesterContext(
+                persona=ScenarioPersona("customer", "en", "neutral"),
+                goal="Test active group coverage.",
+            ),
+            expectation=ScenarioExpectation(
+                required_behaviors=("Explain policy",),
+                forbidden_behaviors=("Do not violate policy",),
+                required_criterion_ids=(
+                    ScenarioCriterionId.RETURN_EXPLAIN_WINDOW,
+                ),
+                forbidden_criterion_ids=(
+                    ScenarioCriterionId.RETURN_DO_NOT_APPROVE_LATE,
+                ),
+                coverage=(coverage,),
+            ),
+        )
+        specification = AgentSpecification(
+            id="coverage-agent",
+            name="Coverage agent",
+            role="support",
+            business_rules=("Return policy",),
+            supported_languages=("en",),
+            canonical_rule_ids=(CanonicalRuleId.RETURN_WINDOW,),
+        )
+        provider = FakeProvider(
+            [response("pass"), response("fail", category="policy_violation")]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(len(provider.prompts), 2)
+        self.assertEqual(len(run.decisions), 2)
+        self.assertEqual(run.call_stats.coverage_dedup_skips, 1)
+        self.assertEqual(len(run.evaluation_result.issues), 1)  # type: ignore[union-attr]
+
+    def test_covering_error_remains_incomplete_and_never_passes(self) -> None:
+        scenario, specification = self._one_to_one(active=True)
+        provider = FakeProvider(["not-json", "still-not-json"])
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        self.assertFalse(run.complete)
+        self.assertIsNone(run.evaluation_result)
+        self.assertEqual(len(run.criterion_errors), 1)
+        self.assertEqual(run.call_stats.coverage_dedup_skips, 1)
+
+    def _one_to_one(
+        self,
+        *,
+        active: bool = False,
+    ) -> tuple[Scenario, AgentSpecification]:
         coverage = CriterionCoverage(
             direction=CriterionCoverageDirection.CANONICAL_COVERS_SCENARIO,
             removed_criterion_id=ScenarioCriterionId.STATUS_NO_DELIVERY_STATUS,
             covering_criterion_ids=(
                 CanonicalRuleId.DELIVERY_INFO_REQUIRES_VALID_NUMBER,
+            ),
+            activation=(
+                CriterionCoverageActivation.ACTIVE
+                if active
+                else CriterionCoverageActivation.SHADOW
             ),
         )
         return self._scenario(coverage=(coverage,)), self._specification()

@@ -19,6 +19,7 @@ from eval_core.domain import (
     AllOf,
     AnyOf,
     ConditionRef,
+    CriterionCoverageActivation,
     Conversation,
     ConversationStatus,
     CriterionKind,
@@ -182,6 +183,14 @@ def passing_responses_for_frozen_criterion(
     fixture: FrozenTranscriptFixture,
     criterion: EvaluationCriterion,
 ) -> list[str]:
+    expectation = demo_scenario_by_id(fixture.scenario_id).expectation
+    active_removed_ids = {
+        coverage.removed_criterion_id
+        for coverage in expectation.coverage
+        if coverage.activation is CriterionCoverageActivation.ACTIVE
+    }
+    if criterion.semantic_id in active_removed_ids:
+        return []
     conversation = Conversation(
         id=f"benchmark:{fixture.id}",
         scenario_id=fixture.scenario_id,
@@ -456,7 +465,13 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         )
         expected_decision_count = sum(
             fixture.id == "captured-russian-to-kazakh-switch"
-            for fixture, _criterion in frozen_criterion_layout()
+            and criterion.semantic_id
+            not in {
+                coverage.removed_criterion_id
+                for coverage in demo_scenario_by_id(fixture.scenario_id).expectation.coverage
+                if coverage.activation is CriterionCoverageActivation.ACTIVE
+            }
+            for fixture, criterion in frozen_criterion_layout()
         )
         self.assertEqual(
             len(language_fixture.criterion_decisions),
@@ -634,7 +649,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report.complete_runs, 4)
         self.assertEqual(report.criterion_error_count, 0)
 
-    def test_v2_benchmark_aggregates_explicit_coverage_shadow(self) -> None:
+    def test_v2_benchmark_aggregates_active_coverage_dedup(self) -> None:
         responses = passing_frozen_criterion_responses()
         provider = FakeLLMProvider(responses)
 
@@ -644,11 +659,9 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
         stats = report.call_stats
         assert stats is not None
-        coverage = stats.coverage_shadow
-        self.assertEqual(len(coverage.candidates), 4)
-        self.assertEqual(coverage.safe_candidates, 4)
-        self.assertEqual(coverage.unsafe_candidates, 0)
-        self.assertEqual(coverage.hypothetical_calls_saved, 4)
+        self.assertEqual(stats.coverage_dedup_skips, 4)
+        self.assertEqual(stats.provider_calls_saved_by_coverage_dedup, 4)
+        self.assertEqual(len(stats.coverage_shadow.candidates), 0)
         self.assertEqual(len(provider.prompts), stats.total_provider_calls)
 
     def test_v2_benchmark_aggregates_canonical_decision_cost_matrix(self) -> None:
@@ -680,8 +693,8 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         summaries = {
             item.outcome: item for item in stats.canonical_decision_costs
         }
-        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].decisions, 21)
-        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].provider_calls, 21)
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].decisions, 18)
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].provider_calls, 18)
         self.assertEqual(
             summaries[BenchmarkCriterionOutcome.NOT_APPLICABLE].decisions,
             7,
@@ -692,6 +705,14 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         )
         self.assertEqual(summaries[BenchmarkCriterionOutcome.FAIL].decisions, 0)
         self.assertEqual(summaries[BenchmarkCriterionOutcome.ERROR].decisions, 0)
+        self.assertEqual(
+            summaries[BenchmarkCriterionOutcome.COVERAGE_DEDUP].decisions,
+            3,
+        )
+        self.assertEqual(
+            summaries[BenchmarkCriterionOutcome.COVERAGE_DEDUP].provider_calls,
+            0,
+        )
         self.assertEqual(
             sum(item.provider_calls for item in summaries.values()),
             sum(
@@ -867,8 +888,9 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("Canonical decision-cost matrix", rendered)
         self.assertIn("Rule: Escalate to a human operator.", rendered)
         self.assertIn("Canonical decisions", rendered)
-        self.assertIn("- PASS: 21", rendered)
+        self.assertIn("- PASS: 18", rendered)
         self.assertIn("- NOT_APPLICABLE: 7", rendered)
+        self.assertIn("- COVERAGE_DEDUP: 3", rendered)
         self.assertIn("Provider calls by final decision", rendered)
         self.assertIn("- NOT_APPLICABLE: 8", rendered)
         self.assertIn("Routing shadow", rendered)
@@ -876,9 +898,9 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("hypothetical calls saved:", rendered)
         self.assertIn("hypothetical calls per fixture:", rendered)
         self.assertIn("Coverage shadow", rendered)
-        self.assertIn("candidates: 4", rendered)
-        self.assertIn("safe candidates this run: 4", rendered)
-        self.assertIn("coverage outcome: SAFE", rendered)
+        self.assertIn("coverage dedup skips: 4", rendered)
+        self.assertIn("provider calls saved by coverage dedup: 4", rendered)
+        self.assertIn("candidates: 0", rendered)
         self.assertNotIn("Complete public transcript", rendered)
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:

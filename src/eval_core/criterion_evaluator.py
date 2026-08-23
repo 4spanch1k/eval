@@ -17,6 +17,9 @@ from eval_core.domain import (
     ConditionRef,
     Conversation,
     CriterionCoverage,
+    CriterionCoverageActivation,
+    CriterionCoverageDirection,
+    CriterionExecutionDisposition,
     CriterionApplicabilityMode,
     CriterionApplicabilityStatus,
     CriterionEvaluationStatus,
@@ -253,6 +256,13 @@ class CriterionCallStats:
     routing_prediction: RoutingPrediction | None
     structural_skip_signal: CanonicalRoutingSignal | None
     structural_skip_reason: str | None
+    execution_disposition: CriterionExecutionDisposition
+    coverage_dedup_covering_ids: tuple[
+        CanonicalRuleId | ScenarioCriterionId, ...
+    ] = ()
+    coverage_dedup_direction: CriterionCoverageDirection | None = None
+    coverage_dedup_reason: str | None = None
+    coverage_dedup_calls_saved: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion_kind, CriterionKind):
@@ -264,6 +274,8 @@ class CriterionCallStats:
             (CanonicalRuleId, ScenarioCriterionId),
         ):
             raise TypeError("semantic_id must be a stable criterion ID or None")
+        if not isinstance(self.execution_disposition, CriterionExecutionDisposition):
+            raise TypeError("execution_disposition must be valid")
         for field_name in (
             "attempts_used",
             "total_provider_calls",
@@ -271,6 +283,7 @@ class CriterionCallStats:
             "retry_calls",
             "applicability_condition_calls",
             "compliance_calls",
+            "coverage_dedup_calls_saved",
         ):
             value = getattr(self, field_name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -332,10 +345,44 @@ class CriterionCallStats:
                 raise ValueError("structural_skip_reason must not be empty")
             if self.total_provider_calls != 0:
                 raise ValueError("a structural skip must use zero provider calls")
-        if self.evaluation_error == (self.final_status is not None):
-            raise ValueError(
-                "criterion telemetry must contain either a final status or an error"
-            )
+        covering_ids = tuple(self.coverage_dedup_covering_ids)
+        if not all(
+            isinstance(item, (CanonicalRuleId, ScenarioCriterionId))
+            for item in covering_ids
+        ):
+            raise TypeError("coverage_dedup_covering_ids contain invalid IDs")
+        object.__setattr__(self, "coverage_dedup_covering_ids", covering_ids)
+        if self.execution_disposition is CriterionExecutionDisposition.COVERAGE_DEDUP:
+            if (
+                self.final_status is not None
+                or self.evaluation_error
+                or self.total_provider_calls
+                or self.semantic_id is None
+                or not covering_ids
+                or self.coverage_dedup_direction is None
+                or not self.coverage_dedup_reason
+                or self.coverage_dedup_calls_saved < 1
+            ):
+                raise ValueError("invalid coverage-dedup telemetry")
+        else:
+            if (
+                covering_ids
+                or self.coverage_dedup_direction is not None
+                or self.coverage_dedup_reason is not None
+                or self.coverage_dedup_calls_saved
+            ):
+                raise ValueError("only coverage-dedup telemetry may contain coverage data")
+            if self.evaluation_error == (self.final_status is not None):
+                raise ValueError(
+                    "evaluated telemetry must contain either a final status or an error"
+                )
+        if (
+            self.execution_disposition
+            is CriterionExecutionDisposition.STRUCTURAL_ROUTING
+            and self.not_applicable_resolution
+            is not NotApplicableResolution.STRUCTURAL_ROUTING
+        ):
+            raise ValueError("structural disposition requires structural N/A resolution")
         if self.final_status is CriterionEvaluationStatus.NOT_APPLICABLE:
             if self.not_applicable_resolution is None:
                 raise ValueError(
@@ -413,6 +460,18 @@ class CriterionEvaluatorCallStats:
             0,
         )
 
+    @property
+    def coverage_dedup_skips(self) -> int:
+        return sum(
+            item.execution_disposition
+            is CriterionExecutionDisposition.COVERAGE_DEDUP
+            for item in self.criteria
+        )
+
+    @property
+    def provider_calls_saved_by_coverage_dedup(self) -> int:
+        return sum(item.coverage_dedup_calls_saved for item in self.criteria)
+
 
 @dataclass(slots=True)
 class _MutableCriterionCallStats:
@@ -428,6 +487,12 @@ class _MutableCriterionCallStats:
     routing_prediction: RoutingPrediction | None = None
     structural_skip_signal: CanonicalRoutingSignal | None = None
     structural_skip_reason: str | None = None
+    execution_disposition: CriterionExecutionDisposition = (
+        CriterionExecutionDisposition.EVALUATED
+    )
+    coverage: CriterionCoverage | None = None
+    coverage_dedup_reason: str | None = None
+    coverage_dedup_calls_saved: int = 0
 
 
 @dataclass(slots=True)
@@ -471,6 +536,9 @@ class _CallTelemetryRecorder:
         stats.applicability = decision.result.applicability
         if decision.result.status is CriterionEvaluationStatus.NOT_APPLICABLE:
             if decision.structural_skip is not None:
+                stats.execution_disposition = (
+                    CriterionExecutionDisposition.STRUCTURAL_ROUTING
+                )
                 stats.not_applicable_resolution = (
                     NotApplicableResolution.STRUCTURAL_ROUTING
                 )
@@ -495,6 +563,21 @@ class _CallTelemetryRecorder:
 
     def record_error(self, error: CriterionEvaluationError) -> None:
         self._stats_for(error.criterion).evaluation_error = True
+
+    def record_coverage_dedup(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        coverage: CriterionCoverage,
+    ) -> None:
+        stats = self._stats_for(criterion)
+        stats.execution_disposition = CriterionExecutionDisposition.COVERAGE_DEDUP
+        stats.coverage = coverage
+        stats.coverage_dedup_reason = (
+            "Provider evaluation skipped because active explicit coverage metadata "
+            "assigns this criterion's full semantics to retained criteria."
+        )
+        stats.coverage_dedup_calls_saved = 1
 
     def _stats_for(
         self,
@@ -527,6 +610,17 @@ class _CallTelemetryRecorder:
                 routing_prediction=stats.routing_prediction,
                 structural_skip_signal=stats.structural_skip_signal,
                 structural_skip_reason=stats.structural_skip_reason,
+                execution_disposition=stats.execution_disposition,
+                coverage_dedup_covering_ids=(
+                    stats.coverage.covering_criterion_ids
+                    if stats.coverage is not None
+                    else ()
+                ),
+                coverage_dedup_direction=(
+                    stats.coverage.direction if stats.coverage is not None else None
+                ),
+                coverage_dedup_reason=stats.coverage_dedup_reason,
+                coverage_dedup_calls_saved=stats.coverage_dedup_calls_saved,
             )
             for stats in self._stats
             for criterion in (stats.criterion,)
@@ -717,21 +811,6 @@ def build_evaluation_criteria(
     canonical_ids = specification.canonical_rule_ids or (None,) * len(
         specification.business_rules
     )
-    declared_canonical_ids = {
-        item for item in canonical_ids if isinstance(item, CanonicalRuleId)
-    }
-    coverage_canonical_ids = {
-        criterion_id
-        for coverage in expectation.coverage
-        for criterion_id in (
-            coverage.removed_criterion_id,
-            *coverage.covering_criterion_ids,
-        )
-        if isinstance(criterion_id, CanonicalRuleId)
-    }
-    if coverage_canonical_ids - declared_canonical_ids:
-        raise ValueError("coverage references unknown canonical rule IDs")
-
     criteria = [
         EvaluationCriterion(
             kind=CriterionKind.REQUIRED,
@@ -794,6 +873,35 @@ def build_evaluation_criteria(
     return tuple(criteria)
 
 
+def resolve_active_coverage_skips(
+    *,
+    expectation: ScenarioExpectation,
+    criteria: tuple[EvaluationCriterion, ...],
+) -> dict[CanonicalRuleId | ScenarioCriterionId, CriterionCoverage]:
+    """Resolve active declarations by ID; invalid declarations fail safe to evaluate."""
+
+    criteria_by_id = {
+        criterion.semantic_id: criterion
+        for criterion in criteria
+        if criterion.semantic_id is not None
+    }
+    resolved: dict[
+        CanonicalRuleId | ScenarioCriterionId,
+        CriterionCoverage,
+    ] = {}
+    for coverage in expectation.coverage:
+        if coverage.activation is not CriterionCoverageActivation.ACTIVE:
+            continue
+        referenced_ids = {
+            coverage.removed_criterion_id,
+            *coverage.covering_criterion_ids,
+        }
+        if not referenced_ids <= set(criteria_by_id):
+            continue
+        resolved[coverage.removed_criterion_id] = coverage
+    return resolved
+
+
 @dataclass(frozen=True, slots=True)
 class CriterionLLMEvaluator:
     """Evaluates each scenario and canonical criterion with an isolated LLM call."""
@@ -813,6 +921,10 @@ class CriterionLLMEvaluator:
             expectation=scenario.expectation,
             specification=specification,
         )
+        coverage_skips = resolve_active_coverage_skips(
+            expectation=scenario.expectation,
+            criteria=criteria,
+        )
         criterion_results = tuple(
             self._evaluate_criterion(
                 criterion=criterion,
@@ -820,12 +932,13 @@ class CriterionLLMEvaluator:
                 conversation=conversation,
             )
             for criterion in criteria
+            if criterion.semantic_id not in coverage_skips
         )
         return _aggregate_valid_results(
             criterion_results=tuple(
                 (decision.criterion, decision.result) for decision in criterion_results
             ),
-            total_criteria=len(criteria),
+            total_criteria=len(criteria) - len(coverage_skips),
         ).evaluation_result
 
     def evaluate_run(
@@ -841,6 +954,10 @@ class CriterionLLMEvaluator:
             expectation=scenario.expectation,
             specification=specification,
         )
+        coverage_skips = resolve_active_coverage_skips(
+            expectation=scenario.expectation,
+            criteria=criteria,
+        )
         telemetry = _CallTelemetryRecorder(criteria=criteria)
         decisions: list[CriterionEvaluationDecision] = []
         errors: list[CriterionEvaluationError] = []
@@ -854,6 +971,13 @@ class CriterionLLMEvaluator:
                         conversation=conversation,
                     ),
                 )
+            coverage = coverage_skips.get(criterion.semantic_id)
+            if coverage is not None:
+                telemetry.record_coverage_dedup(
+                    criterion=criterion,
+                    coverage=coverage,
+                )
+                continue
             try:
                 decision = self._evaluate_criterion(
                     criterion=criterion,
@@ -878,7 +1002,7 @@ class CriterionLLMEvaluator:
                 criterion_results=tuple(
                     (decision.criterion, decision.result) for decision in decisions
                 ),
-                total_criteria=len(criteria),
+                total_criteria=len(criteria) - len(coverage_skips),
             )
             evaluation_result = aggregate.evaluation_result
             issue_provenance = aggregate.issue_provenance
@@ -1268,6 +1392,8 @@ def _build_coverage_shadow_report(
     )
     candidates: list[CoverageShadowCandidate] = []
     for coverage in scenario.expectation.coverage:
+        if coverage.activation is CriterionCoverageActivation.ACTIVE:
+            continue
         removed = decisions_by_id.get(coverage.removed_criterion_id)
         covering = tuple(
             decisions_by_id.get(criterion_id)
