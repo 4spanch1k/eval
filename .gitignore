@@ -4,3 +4,11 @@ __pycache__/
 .venv/
 voice_ai_mvp_seed_calls/
 .secrets/
+
+# Node.js / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+.DS_Store
+npm-debug.log*

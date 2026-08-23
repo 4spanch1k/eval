@@ -1,14 +1,17 @@
-# Eval Core
+# Eval
 
-Headless Python core for Eval. This repository contains the product domain and future integration ports; it does not contain a landing page, frontend/dashboard, HTTP API, LLM integration, or conversation runner.
+Eval is a reliability-testing product for AI agents. The repository contains a stable Python evaluation engine and a separate browser application foundation.
 
-## Milestone 3
+## Repository architecture
 
-The current milestone provides an in-memory loop: `LLM SyntheticTester → LLM Demo Store Agent → Conversation → Transcript`. The tester receives only persona, goal, language, tone, behavioral constraints and transcript. The agent receives only its immutable configuration and the public transcript. Neither receives the evaluation-only scenario data or the other's hidden context. `max_turns` is the number of complete tester-to-agent cycles.
+- `src/eval_core/` owns evaluation domain logic and engine behavior.
+- `tests/` contains the Python engine test suite.
+- `web/` owns browser UI and frontend behavior.
+- A future `eval_api` layer will expose explicit operations around `eval_core` over HTTP.
 
-`run-llm-demo` uses DeepSeek V4 Flash through its OpenAI-compatible chat-completions API and Python's standard library. It is the only command that makes a network call, and it requires `DEEPSEEK_API_KEY` in the environment. No runtime dependencies, persistence, evaluator, or voice integration are included.
+The frontend does not depend on Python implementation details. Future communication between `web` and `eval_core` will use an explicit HTTP API contract; that API is not part of the current foundation milestone.
 
-## Local checks
+## Python development
 
 Run from the repository root:
 
@@ -23,3 +26,16 @@ DEEPSEEK_API_KEY=... PYTHONPATH=src python3 -m eval_core run-agent-demo --scenar
 ```
 
 `typecheck.py` is a standard-library type-contract validation: it verifies that public domain and port contracts resolve their type annotations. A full static type checker may be introduced later only if it becomes necessary.
+
+## Web development
+
+The web application uses Next.js, React, TypeScript, the App Router, ESLint, and npm. Run from the repository root:
+
+```bash
+cd web
+npm install
+npm run dev
+npm run lint
+npm run typecheck
+npm run build
+```
