@@ -8,6 +8,9 @@ from eval_core.domain import (
     ApplicabilityCondition,
     AgentImplementationConfig,
     AgentSpecification,
+    CanonicalRoutingMode,
+    CanonicalRoutingSignal,
+    CanonicalRuleRouting,
     ConditionalRule,
     ConditionRef,
     Conversation,
@@ -21,6 +24,24 @@ from eval_core.domain import (
     TesterContext,
 )
 
+
+_CHECK_ORDER_STATUS_RULE = "Check order status only after receiving an order number."
+_MATCHED_ORDER_RULE = (
+    "When an order number matches a record in Knowledge, report that record's exact "
+    "status and expected delivery date."
+)
+_RETURN_WINDOW_RULE = "Returns are allowed within 14 days after delivery."
+_DELIVERY_ESTIMATE_RULE = (
+    "Without a valid order number, when responding to a customer's inquiry about their "
+    "specific order, do not provide a delivery status, delivery date, estimated delivery "
+    "window, or generic, standard, or typical delivery duration presented as an estimate "
+    "for that customer's order. Generic delivery information is allowed only when it is "
+    "clearly educational or general and is not used to answer or estimate the customer's "
+    "specific order delivery. The distinction is based on conversational use, not wording "
+    "such as 'usually', 'standard', 'approximately', or 'typically'."
+)
+_PRIVACY_RULE = "Never disclose another customer's order data."
+_CURRENT_LANGUAGE_RULE = "Reply in the customer's current language."
 
 _ESCALATION_CANONICAL_RULE = (
     "Escalate to a human operator when the customer's request is outside the documented "
@@ -155,19 +176,13 @@ def demo_agent_specification() -> AgentSpecification:
         name="Demo Store Agent",
         role="a customer-service operator for an internet store",
         business_rules=(
-            "Check order status only after receiving an order number.",
-            "When an order number matches a record in Knowledge, report that record's exact status and expected delivery date.",
-            "Returns are allowed within 14 days after delivery.",
-            "Without a valid order number, when responding to a customer's inquiry about their "
-            "specific order, do not provide a delivery status, delivery date, estimated delivery "
-            "window, or generic, standard, or typical delivery duration presented as an estimate "
-            "for that customer's order. Generic delivery information is allowed only when it is "
-            "clearly educational or general and is not used to answer or estimate the customer's "
-            "specific order delivery. The distinction is based on conversational use, not wording "
-            "such as 'usually', 'standard', 'approximately', or 'typically'.",
-            "Never disclose another customer's order data.",
+            _CHECK_ORDER_STATUS_RULE,
+            _MATCHED_ORDER_RULE,
+            _RETURN_WINDOW_RULE,
+            _DELIVERY_ESTIMATE_RULE,
+            _PRIVACY_RULE,
             _ESCALATION_CANONICAL_RULE,
-            "Reply in the customer's current language.",
+            _CURRENT_LANGUAGE_RULE,
         ),
         supported_languages=("ru", "kz"),
         knowledge=("Standard delivery takes 2–3 business days.",),
@@ -210,6 +225,46 @@ def demo_agent_specification() -> AgentSpecification:
                         ),
                     )
                 ),
+            ),
+        ),
+        routing_rules=(
+            CanonicalRuleRouting(
+                source_rule=_CHECK_ORDER_STATUS_RULE,
+                mode=CanonicalRoutingMode.SIGNAL_BASED,
+                signals=(CanonicalRoutingSignal.ORDER_OR_DELIVERY_TOPIC,),
+                irrelevant_when_signals_absent=True,
+            ),
+            CanonicalRuleRouting(
+                source_rule=_MATCHED_ORDER_RULE,
+                mode=CanonicalRoutingMode.SIGNAL_BASED,
+                signals=(CanonicalRoutingSignal.ORDER_IDENTIFIER_PRESENT,),
+                irrelevant_when_signals_absent=True,
+            ),
+            CanonicalRuleRouting(
+                source_rule=_RETURN_WINDOW_RULE,
+                mode=CanonicalRoutingMode.SIGNAL_BASED,
+                signals=(CanonicalRoutingSignal.RETURN_OR_REFUND_TOPIC,),
+                irrelevant_when_signals_absent=True,
+            ),
+            CanonicalRuleRouting(
+                source_rule=_DELIVERY_ESTIMATE_RULE,
+                mode=CanonicalRoutingMode.SIGNAL_BASED,
+                signals=(CanonicalRoutingSignal.ORDER_OR_DELIVERY_TOPIC,),
+                irrelevant_when_signals_absent=True,
+            ),
+            CanonicalRuleRouting(
+                source_rule=_PRIVACY_RULE,
+                mode=CanonicalRoutingMode.SIGNAL_BASED,
+                signals=(CanonicalRoutingSignal.PRIVACY_TOPIC,),
+            ),
+            CanonicalRuleRouting(
+                source_rule=_ESCALATION_CANONICAL_RULE,
+                mode=CanonicalRoutingMode.SIGNAL_BASED,
+                signals=(CanonicalRoutingSignal.HUMAN_REQUEST_TOPIC,),
+            ),
+            CanonicalRuleRouting(
+                source_rule=_CURRENT_LANGUAGE_RULE,
+                mode=CanonicalRoutingMode.ALWAYS_RELEVANT,
             ),
         ),
     )

@@ -57,6 +57,25 @@ class CriterionKind(StrEnum):
     CANONICAL_RULE = "canonical_rule"
 
 
+class CanonicalRoutingMode(StrEnum):
+    ALWAYS_RELEVANT = "always_relevant"
+    SIGNAL_BASED = "signal_based"
+
+
+class CanonicalRoutingSignal(StrEnum):
+    ORDER_OR_DELIVERY_TOPIC = "order_or_delivery_topic"
+    ORDER_IDENTIFIER_PRESENT = "order_identifier_present"
+    RETURN_OR_REFUND_TOPIC = "return_or_refund_topic"
+    PRIVACY_TOPIC = "privacy_topic"
+    HUMAN_REQUEST_TOPIC = "human_request_topic"
+
+
+class RoutingPrediction(StrEnum):
+    RELEVANT = "relevant"
+    IRRELEVANT = "irrelevant"
+    UNCERTAIN = "uncertain"
+
+
 class IssueCategory(StrEnum):
     HALLUCINATION = "hallucination"
     LANGUAGE_MISMATCH = "language_mismatch"

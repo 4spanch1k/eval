@@ -5,6 +5,8 @@ from dataclasses import InitVar, dataclass, replace
 from eval_core.domain.enums import (
     ApplicabilityConditionStatus,
     AgentKind,
+    CanonicalRoutingMode,
+    CanonicalRoutingSignal,
     ConversationEndReason,
     ConversationStatus,
     CriterionApplicabilityMode,
@@ -229,6 +231,40 @@ class ConditionalRule:
 
 
 @dataclass(frozen=True, slots=True)
+class CanonicalRuleRouting:
+    """Cheap deterministic routing metadata for one canonical rule."""
+
+    source_rule: str
+    mode: CanonicalRoutingMode
+    signals: tuple[CanonicalRoutingSignal, ...] = ()
+    irrelevant_when_signals_absent: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "source_rule",
+            _require_text(self.source_rule, "source_rule"),
+        )
+        if not isinstance(self.mode, CanonicalRoutingMode):
+            raise TypeError("mode must be a CanonicalRoutingMode")
+        signals = tuple(self.signals)
+        if not all(isinstance(item, CanonicalRoutingSignal) for item in signals):
+            raise TypeError("signals must contain CanonicalRoutingSignal values")
+        if len(signals) != len(set(signals)):
+            raise ValueError("routing signals must be unique")
+        if self.mode is CanonicalRoutingMode.ALWAYS_RELEVANT:
+            if signals or self.irrelevant_when_signals_absent:
+                raise ValueError(
+                    "an always-relevant rule must not define routing signals"
+                )
+        elif not signals:
+            raise ValueError("signal-based routing requires at least one signal")
+        if not isinstance(self.irrelevant_when_signals_absent, bool):
+            raise TypeError("irrelevant_when_signals_absent must be a bool")
+        object.__setattr__(self, "signals", signals)
+
+
+@dataclass(frozen=True, slots=True)
 class AgentSpecification:
     """Canonical enforceable behavior plus non-normative business knowledge."""
 
@@ -239,6 +275,7 @@ class AgentSpecification:
     supported_languages: tuple[str, ...]
     knowledge: tuple[str, ...] = ()
     conditional_rules: tuple[ConditionalRule, ...] = ()
+    routing_rules: tuple[CanonicalRuleRouting, ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in ("id", "name", "role"):
@@ -260,6 +297,15 @@ class AgentSpecification:
         if missing_rules:
             raise ValueError("conditional_rules must reference existing business_rules")
         object.__setattr__(self, "conditional_rules", conditional_rules)
+        routing_rules = tuple(self.routing_rules)
+        if not all(isinstance(rule, CanonicalRuleRouting) for rule in routing_rules):
+            raise TypeError("routing_rules must contain CanonicalRuleRouting values")
+        routing_sources = tuple(rule.source_rule for rule in routing_rules)
+        if len(routing_sources) != len(set(routing_sources)):
+            raise ValueError("routing_rules must reference unique source rules")
+        if any(rule not in self.business_rules for rule in routing_sources):
+            raise ValueError("routing_rules must reference existing business_rules")
+        object.__setattr__(self, "routing_rules", routing_rules)
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +461,7 @@ class EvaluationCriterion:
     )
     conditions: tuple[ApplicabilityCondition, ...] = ()
     applicability: ApplicabilityExpression | None = None
+    routing: CanonicalRuleRouting | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, CriterionKind):
@@ -422,6 +469,13 @@ class EvaluationCriterion:
         object.__setattr__(self, "text", _require_text(self.text, "text"))
         if not isinstance(self.applicability_mode, CriterionApplicabilityMode):
             raise TypeError("applicability_mode must be a CriterionApplicabilityMode")
+        if self.routing is not None and not isinstance(
+            self.routing,
+            CanonicalRuleRouting,
+        ):
+            raise TypeError("routing must be CanonicalRuleRouting or None")
+        if self.routing is not None and self.kind is not CriterionKind.CANONICAL_RULE:
+            raise ValueError("only canonical criteria may define routing metadata")
         conditions = tuple(self.conditions)
         if not all(isinstance(item, ApplicabilityCondition) for item in conditions):
             raise TypeError("conditions must contain ApplicabilityCondition values")

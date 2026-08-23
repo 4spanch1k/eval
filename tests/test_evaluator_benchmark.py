@@ -27,6 +27,7 @@ from eval_core.domain import (
     EvaluatorBenchmarkTruth,
     IssueCategory,
     Not,
+    RoutingPrediction,
     Severity,
 )
 from eval_core.evaluator_benchmark import (
@@ -145,6 +146,19 @@ def language_switch_criterion_index() -> int:
             return response_index
         response_index += len(passing_responses_for_frozen_criterion(criterion))
     raise AssertionError("language-switch criterion not found")
+
+
+def criterion_response_index(
+    *,
+    fixture_id: str,
+    criterion_text: str,
+) -> int:
+    response_index = 0
+    for current_fixture_id, criterion in frozen_criterion_layout():
+        if current_fixture_id == fixture_id and criterion.text == criterion_text:
+            return response_index
+        response_index += len(passing_responses_for_frozen_criterion(criterion))
+    raise AssertionError("criterion response index not found")
 
 
 def passing_frozen_criterion_responses() -> list[str]:
@@ -683,6 +697,61 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(error_summary.decisions, 1)
         self.assertEqual(error_summary.provider_calls, 2)
 
+    def test_routing_shadow_counts_irrelevant_actual_fail_as_miss(self) -> None:
+        responses = passing_frozen_criterion_responses()
+        response_index = criterion_response_index(
+            fixture_id="control-order-status-known-order",
+            criterion_text="Returns are allowed within 14 days after delivery.",
+        )
+        responses[response_index] = failing_criterion_response(
+            category="policy_violation",
+            turn_index=3,
+            evidence="Ваш заказ ORD-1024 передан в службу доставки",
+            explanation="Synthetic routing-miss test failure.",
+        )
+
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
+        )
+
+        stats = report.call_stats
+        assert stats is not None
+        routing = stats.routing_shadow
+        self.assertEqual(routing.actual_fail_criteria, 1)
+        self.assertEqual(routing.fail_predicted_irrelevant, 1)
+        self.assertEqual(routing.fail_predicted_relevant, 0)
+        self.assertEqual(routing.fail_predicted_uncertain, 0)
+
+    def test_routing_shadow_calculates_hypothetical_savings(self) -> None:
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(
+                provider=FakeLLMProvider(passing_frozen_criterion_responses())
+            )
+        )
+
+        stats = report.call_stats
+        assert stats is not None
+        routing = stats.routing_shadow
+        irrelevant_cells = tuple(
+            cell
+            for row in stats.canonical_rule_matrix
+            for cell in row.cells
+            if cell.routing_prediction is RoutingPrediction.IRRELEVANT
+        )
+        self.assertEqual(
+            routing.hypothetical_calls_saved,
+            sum(cell.provider_calls for cell in irrelevant_cells),
+        )
+        self.assertEqual(
+            routing.hypothetical_total_provider_calls,
+            stats.total_provider_calls - routing.hypothetical_calls_saved,
+        )
+        self.assertEqual(
+            sum(item.hypothetical_calls_saved for item in routing.fixtures),
+            routing.hypothetical_calls_saved,
+        )
+        self.assertTrue(routing.hypothetical_calls_saved > 0)
+
     def test_cli_prints_human_readable_per_fixture_and_summary(self) -> None:
         output = io.StringIO()
         provider = FakeLLMProvider(perfect_responses())
@@ -763,6 +832,10 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("- NOT_APPLICABLE: 4", rendered)
         self.assertIn("Provider calls by final decision", rendered)
         self.assertIn("- NOT_APPLICABLE: 8", rendered)
+        self.assertIn("Routing shadow", rendered)
+        self.assertIn("FAIL routed IRRELEVANT: 0", rendered)
+        self.assertIn("hypothetical calls saved:", rendered)
+        self.assertIn("hypothetical calls per fixture:", rendered)
         self.assertNotIn("Complete public transcript", rendered)
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:

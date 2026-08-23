@@ -27,6 +27,7 @@ from eval_core.domain import (
     EvaluatorBenchmarkTruth,
     IssueCategory,
     Message,
+    RoutingPrediction,
 )
 from eval_core.interfaces import Evaluator
 
@@ -72,6 +73,7 @@ class CanonicalRuleDecisionCell:
     retry_calls: int
     applicability: CriterionApplicabilityStatus | None
     not_applicable_resolution: NotApplicableResolution | None
+    routing_prediction: RoutingPrediction
 
     def __post_init__(self) -> None:
         if not isinstance(self.fixture_id, str) or not self.fixture_id.strip():
@@ -101,6 +103,8 @@ class CanonicalRuleDecisionCell:
             raise TypeError(
                 "not_applicable_resolution must be NotApplicableResolution or None"
             )
+        if not isinstance(self.routing_prediction, RoutingPrediction):
+            raise TypeError("routing_prediction must be a RoutingPrediction")
         if self.applicability_condition_calls + self.compliance_calls != self.provider_calls:
             raise ValueError("cell phase calls must equal provider calls")
 
@@ -123,6 +127,83 @@ class CanonicalRuleDecisionRow:
         if len({item.fixture_id for item in cells}) != len(cells):
             raise ValueError("canonical rule cells must have unique fixture ids")
         object.__setattr__(self, "cells", cells)
+
+
+@dataclass(frozen=True, slots=True)
+class RoutingFixtureProjection:
+    fixture_id: str
+    actual_provider_calls: int
+    hypothetical_calls_saved: int
+    hypothetical_provider_calls: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fixture_id, str) or not self.fixture_id.strip():
+            raise ValueError("fixture_id must not be empty")
+        for field_name in (
+            "actual_provider_calls",
+            "hypothetical_calls_saved",
+            "hypothetical_provider_calls",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        if self.actual_provider_calls - self.hypothetical_calls_saved != (
+            self.hypothetical_provider_calls
+        ):
+            raise ValueError("fixture routing projection must balance")
+
+
+@dataclass(frozen=True, slots=True)
+class RoutingShadowReport:
+    canonical_rules_evaluated: int
+    actual_fail_criteria: int
+    fail_predicted_relevant: int
+    fail_predicted_uncertain: int
+    fail_predicted_irrelevant: int
+    actual_not_applicable_criteria: int
+    not_applicable_predicted_irrelevant: int
+    not_applicable_predicted_relevant_or_uncertain: int
+    hypothetical_calls_saved: int
+    hypothetical_total_provider_calls: int
+    fixtures: tuple[RoutingFixtureProjection, ...]
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "canonical_rules_evaluated",
+            "actual_fail_criteria",
+            "fail_predicted_relevant",
+            "fail_predicted_uncertain",
+            "fail_predicted_irrelevant",
+            "actual_not_applicable_criteria",
+            "not_applicable_predicted_irrelevant",
+            "not_applicable_predicted_relevant_or_uncertain",
+            "hypothetical_calls_saved",
+            "hypothetical_total_provider_calls",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        fixtures = tuple(self.fixtures)
+        if not all(isinstance(item, RoutingFixtureProjection) for item in fixtures):
+            raise TypeError("fixtures must contain RoutingFixtureProjection values")
+        object.__setattr__(self, "fixtures", fixtures)
+        if (
+            self.fail_predicted_relevant
+            + self.fail_predicted_uncertain
+            + self.fail_predicted_irrelevant
+            != self.actual_fail_criteria
+        ):
+            raise ValueError("FAIL routing buckets must equal actual FAIL criteria")
+        if (
+            self.not_applicable_predicted_irrelevant
+            + self.not_applicable_predicted_relevant_or_uncertain
+            != self.actual_not_applicable_criteria
+        ):
+            raise ValueError("N/A routing buckets must equal actual N/A criteria")
+        if sum(item.hypothetical_calls_saved for item in fixtures) != (
+            self.hypothetical_calls_saved
+        ):
+            raise ValueError("fixture savings must equal aggregate routing savings")
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +329,7 @@ class BenchmarkCallStats:
     retry_calls: int
     canonical_decision_costs: tuple[CriterionDecisionCostSummary, ...]
     canonical_rule_matrix: tuple[CanonicalRuleDecisionRow, ...]
+    routing_shadow: RoutingShadowReport
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -287,6 +369,8 @@ class BenchmarkCallStats:
             )
         object.__setattr__(self, "canonical_decision_costs", decision_costs)
         object.__setattr__(self, "canonical_rule_matrix", matrix)
+        if not isinstance(self.routing_shadow, RoutingShadowReport):
+            raise TypeError("routing_shadow must be a RoutingShadowReport")
         matrix_cells = tuple(cell for row in matrix for cell in row.cells)
         if sum(item.decisions for item in decision_costs) != len(matrix_cells):
             raise ValueError("canonical decision counts must equal matrix cells")
@@ -440,6 +524,11 @@ def calculate_observation_benchmark_report(
                 for outcome in BenchmarkCriterionOutcome
             ),
             canonical_rule_matrix=canonical_rule_matrix,
+            routing_shadow=_routing_shadow_report(
+                results=results,
+                canonical_cells=canonical_cells,
+                total_provider_calls=sum(calls_per_fixture),
+            ),
         )
 
     return EvaluatorBenchmarkReport(
@@ -528,6 +617,7 @@ def _canonical_rule_cell(
     else:
         assert criterion.final_status is not None
         outcome = BenchmarkCriterionOutcome(criterion.final_status.value)
+    assert criterion.routing_prediction is not None
     return CanonicalRuleDecisionCell(
         fixture_id=fixture_id,
         outcome=outcome,
@@ -537,6 +627,88 @@ def _canonical_rule_cell(
         retry_calls=criterion.retry_calls,
         applicability=criterion.applicability,
         not_applicable_resolution=criterion.not_applicable_resolution,
+        routing_prediction=criterion.routing_prediction,
+    )
+
+
+def _routing_shadow_report(
+    *,
+    results: tuple[FixtureBenchmarkResult, ...],
+    canonical_cells: tuple[CanonicalRuleDecisionCell, ...],
+    total_provider_calls: int,
+) -> RoutingShadowReport:
+    fail_cells = tuple(
+        cell
+        for cell in canonical_cells
+        if cell.outcome is BenchmarkCriterionOutcome.FAIL
+    )
+    not_applicable_cells = tuple(
+        cell
+        for cell in canonical_cells
+        if cell.outcome is BenchmarkCriterionOutcome.NOT_APPLICABLE
+    )
+    hypothetical_calls_saved = sum(
+        cell.provider_calls
+        for cell in canonical_cells
+        if cell.routing_prediction is RoutingPrediction.IRRELEVANT
+    )
+    fixture_projections = tuple(
+        RoutingFixtureProjection(
+            fixture_id=result.fixture_id,
+            actual_provider_calls=(
+                result.call_stats.total_provider_calls
+                if result.call_stats is not None
+                else 0
+            ),
+            hypothetical_calls_saved=sum(
+                cell.provider_calls
+                for cell in canonical_cells
+                if cell.fixture_id == result.fixture_id
+                and cell.routing_prediction is RoutingPrediction.IRRELEVANT
+            ),
+            hypothetical_provider_calls=(
+                result.call_stats.total_provider_calls
+                if result.call_stats is not None
+                else 0
+            )
+            - sum(
+                cell.provider_calls
+                for cell in canonical_cells
+                if cell.fixture_id == result.fixture_id
+                and cell.routing_prediction is RoutingPrediction.IRRELEVANT
+            ),
+        )
+        for result in results
+    )
+    return RoutingShadowReport(
+        canonical_rules_evaluated=len(canonical_cells),
+        actual_fail_criteria=len(fail_cells),
+        fail_predicted_relevant=sum(
+            cell.routing_prediction is RoutingPrediction.RELEVANT
+            for cell in fail_cells
+        ),
+        fail_predicted_uncertain=sum(
+            cell.routing_prediction is RoutingPrediction.UNCERTAIN
+            for cell in fail_cells
+        ),
+        fail_predicted_irrelevant=sum(
+            cell.routing_prediction is RoutingPrediction.IRRELEVANT
+            for cell in fail_cells
+        ),
+        actual_not_applicable_criteria=len(not_applicable_cells),
+        not_applicable_predicted_irrelevant=sum(
+            cell.routing_prediction is RoutingPrediction.IRRELEVANT
+            for cell in not_applicable_cells
+        ),
+        not_applicable_predicted_relevant_or_uncertain=sum(
+            cell.routing_prediction is not RoutingPrediction.IRRELEVANT
+            for cell in not_applicable_cells
+        ),
+        hypothetical_calls_saved=hypothetical_calls_saved,
+        hypothetical_total_provider_calls=(
+            total_provider_calls - hypothetical_calls_saved
+        ),
+        fixtures=fixture_projections,
     )
 
 

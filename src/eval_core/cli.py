@@ -448,6 +448,33 @@ def _print_benchmark_report(
                 f"- {_format_criterion_outcome(item.outcome)}: "
                 f"{item.provider_calls}"
             )
+        routing = stats.routing_shadow
+        print("\nRouting shadow")
+        print(f"canonical rules evaluated: {routing.canonical_rules_evaluated}")
+        print(f"actual FAIL: {routing.actual_fail_criteria}")
+        print(f"FAIL routed RELEVANT: {routing.fail_predicted_relevant}")
+        print(f"FAIL routed UNCERTAIN: {routing.fail_predicted_uncertain}")
+        print(f"FAIL routed IRRELEVANT: {routing.fail_predicted_irrelevant}")
+        print(f"actual NOT_APPLICABLE: {routing.actual_not_applicable_criteria}")
+        print(
+            "NOT_APPLICABLE routed IRRELEVANT: "
+            f"{routing.not_applicable_predicted_irrelevant}"
+        )
+        print(
+            "NOT_APPLICABLE routed RELEVANT/UNCERTAIN: "
+            f"{routing.not_applicable_predicted_relevant_or_uncertain}"
+        )
+        print(f"hypothetical calls saved: {routing.hypothetical_calls_saved}")
+        print(
+            "hypothetical total provider calls: "
+            f"{routing.hypothetical_total_provider_calls}"
+        )
+        print("hypothetical calls per fixture:")
+        for fixture in routing.fixtures:
+            print(
+                f"- {fixture.fixture_id}: {fixture.hypothetical_provider_calls} "
+                f"(saved {fixture.hypothetical_calls_saved})"
+            )
     return 0
 
 
@@ -487,6 +514,8 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
                 "  not-applicable resolution: "
                 f"{criterion.not_applicable_resolution.name}"
             )
+        if criterion.routing_prediction is not None:
+            print(f"  routing prediction: {criterion.routing_prediction.name}")
 
 
 def _format_criterion_outcome(outcome: BenchmarkCriterionOutcome) -> str:

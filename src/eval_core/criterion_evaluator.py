@@ -27,10 +27,12 @@ from eval_core.domain import (
     EvaluationStatus,
     IssueCategory,
     Not,
+    RoutingPrediction,
     Scenario,
     ScenarioExpectation,
     Severity,
 )
+from eval_core.criterion_router import predict_canonical_relevance
 from eval_core.interfaces import LLMProvider
 from eval_core.prompts import (
     build_applicability_condition_prompt,
@@ -47,6 +49,7 @@ class NotApplicableResolution(StrEnum):
 
     APPLICABILITY_GATE = "applicability_gate"
     COMPLIANCE_JUDGMENT = "compliance_judgment"
+
 
 CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -217,6 +220,7 @@ class CriterionCallStats:
     applicability: CriterionApplicabilityStatus | None
     not_applicable_resolution: NotApplicableResolution | None
     evaluation_error: bool
+    routing_prediction: RoutingPrediction | None
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion_kind, CriterionKind):
@@ -265,6 +269,16 @@ class CriterionCallStats:
             )
         if not isinstance(self.evaluation_error, bool):
             raise TypeError("evaluation_error must be a bool")
+        if self.routing_prediction is not None and not isinstance(
+            self.routing_prediction,
+            RoutingPrediction,
+        ):
+            raise TypeError("routing_prediction must be RoutingPrediction or None")
+        if self.criterion_kind is CriterionKind.CANONICAL_RULE:
+            if self.routing_prediction is None:
+                raise ValueError("canonical criterion telemetry requires routing prediction")
+        elif self.routing_prediction is not None:
+            raise ValueError("only canonical criterion telemetry may contain routing prediction")
         if self.evaluation_error == (self.final_status is not None):
             raise ValueError(
                 "criterion telemetry must contain either a final status or an error"
@@ -358,6 +372,7 @@ class _MutableCriterionCallStats:
     applicability: CriterionApplicabilityStatus | None = None
     not_applicable_resolution: NotApplicableResolution | None = None
     evaluation_error: bool = False
+    routing_prediction: RoutingPrediction | None = None
 
 
 @dataclass(slots=True)
@@ -408,6 +423,14 @@ class _CallTelemetryRecorder:
                 else NotApplicableResolution.COMPLIANCE_JUDGMENT
             )
 
+    def record_routing(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        prediction: RoutingPrediction,
+    ) -> None:
+        self._stats_for(criterion).routing_prediction = prediction
+
     def record_error(self, error: CriterionEvaluationError) -> None:
         self._stats_for(error.criterion).evaluation_error = True
 
@@ -438,6 +461,7 @@ class _CallTelemetryRecorder:
                 applicability=stats.applicability,
                 not_applicable_resolution=stats.not_applicable_resolution,
                 evaluation_error=stats.evaluation_error,
+                routing_prediction=stats.routing_prediction,
             )
             for stats in self._stats
             for criterion in (stats.criterion,)
@@ -565,11 +589,19 @@ def build_evaluation_criteria(
         definition.source_rule: definition
         for definition in specification.conditional_rules
     }
+    routing_by_source = {
+        definition.source_rule: definition
+        for definition in specification.routing_rules
+    }
     for rule in specification.business_rules:
         definition = conditional_by_source.get(rule)
         if definition is None:
             criteria.append(
-                EvaluationCriterion(kind=CriterionKind.CANONICAL_RULE, text=rule)
+                EvaluationCriterion(
+                    kind=CriterionKind.CANONICAL_RULE,
+                    text=rule,
+                    routing=routing_by_source.get(rule),
+                )
             )
             continue
         criteria.append(
@@ -579,6 +611,7 @@ def build_evaluation_criteria(
                 applicability_mode=CriterionApplicabilityMode.CONDITIONAL,
                 conditions=definition.conditions,
                 applicability=definition.applicability,
+                routing=routing_by_source.get(rule),
             )
         )
     return tuple(criteria)
@@ -635,6 +668,15 @@ class CriterionLLMEvaluator:
         decisions: list[CriterionEvaluationDecision] = []
         errors: list[CriterionEvaluationError] = []
         for criterion in criteria:
+            if criterion.kind is CriterionKind.CANONICAL_RULE:
+                telemetry.record_routing(
+                    criterion=criterion,
+                    prediction=predict_canonical_relevance(
+                        scenario=scenario,
+                        criterion=criterion,
+                        conversation=conversation,
+                    ),
+                )
             try:
                 decision = self._evaluate_criterion(
                     criterion=criterion,
