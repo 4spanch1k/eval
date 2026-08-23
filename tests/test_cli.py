@@ -395,6 +395,9 @@ class CliTests(unittest.TestCase):
         self.assertIn("compliance calls:", rendered)
         self.assertIn("calls by criterion kind:", rendered)
         self.assertIn("per-criterion calls:", rendered)
+        self.assertIn("final decision: PASS", rendered)
+        self.assertIn("final decision: NOT_APPLICABLE", rendered)
+        self.assertIn("not-applicable resolution: APPLICABILITY_GATE", rendered)
         self.assertNotIn("Complete public transcript", rendered)
 
     def test_show_call_stats_requires_criterion_evaluator(self) -> None:

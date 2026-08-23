@@ -8,16 +8,20 @@ from enum import StrEnum
 
 from eval_core.benchmarks import frozen_evaluator_fixtures
 from eval_core.criterion_evaluator import (
+    CriterionCallStats,
     CriterionEvaluatorCallStats,
     CriterionEvaluationDecision,
     CriterionEvaluationRun,
     CriterionIssueProvenance,
     CriterionLLMEvaluator,
+    NotApplicableResolution,
 )
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
     Conversation,
     ConversationStatus,
+    CriterionApplicabilityStatus,
+    CriterionKind,
     EvaluationResult,
     EvaluationStatus,
     EvaluatorBenchmarkTruth,
@@ -34,6 +38,91 @@ class BenchmarkOutcome(StrEnum):
     PASS = "pass"
     FAIL = "fail"
     INCONCLUSIVE = "inconclusive"
+
+
+class BenchmarkCriterionOutcome(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    NOT_APPLICABLE = "not_applicable"
+    ERROR = "error"
+
+
+@dataclass(frozen=True, slots=True)
+class CriterionDecisionCostSummary:
+    outcome: BenchmarkCriterionOutcome
+    decisions: int
+    provider_calls: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcome, BenchmarkCriterionOutcome):
+            raise TypeError("outcome must be a BenchmarkCriterionOutcome")
+        for field_name in ("decisions", "provider_calls"):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalRuleDecisionCell:
+    fixture_id: str
+    outcome: BenchmarkCriterionOutcome
+    provider_calls: int
+    applicability_condition_calls: int
+    compliance_calls: int
+    retry_calls: int
+    applicability: CriterionApplicabilityStatus | None
+    not_applicable_resolution: NotApplicableResolution | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fixture_id, str) or not self.fixture_id.strip():
+            raise ValueError("fixture_id must not be empty")
+        if not isinstance(self.outcome, BenchmarkCriterionOutcome):
+            raise TypeError("outcome must be a BenchmarkCriterionOutcome")
+        for field_name in (
+            "provider_calls",
+            "applicability_condition_calls",
+            "compliance_calls",
+            "retry_calls",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        if self.applicability is not None and not isinstance(
+            self.applicability,
+            CriterionApplicabilityStatus,
+        ):
+            raise TypeError(
+                "applicability must be CriterionApplicabilityStatus or None"
+            )
+        if self.not_applicable_resolution is not None and not isinstance(
+            self.not_applicable_resolution,
+            NotApplicableResolution,
+        ):
+            raise TypeError(
+                "not_applicable_resolution must be NotApplicableResolution or None"
+            )
+        if self.applicability_condition_calls + self.compliance_calls != self.provider_calls:
+            raise ValueError("cell phase calls must equal provider calls")
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalRuleDecisionRow:
+    criterion_text: str
+    cells: tuple[CanonicalRuleDecisionCell, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.criterion_text, str) or not self.criterion_text.strip():
+            raise ValueError("criterion_text must not be empty")
+        cells = tuple(self.cells)
+        if not cells or not all(
+            isinstance(item, CanonicalRuleDecisionCell) for item in cells
+        ):
+            raise TypeError(
+                "cells must contain at least one CanonicalRuleDecisionCell"
+            )
+        if len({item.fixture_id for item in cells}) != len(cells):
+            raise ValueError("canonical rule cells must have unique fixture ids")
+        object.__setattr__(self, "cells", cells)
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +246,8 @@ class BenchmarkCallStats:
     applicability_condition_calls: int
     compliance_calls: int
     retry_calls: int
+    canonical_decision_costs: tuple[CriterionDecisionCostSummary, ...]
+    canonical_rule_matrix: tuple[CanonicalRuleDecisionRow, ...]
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -181,6 +272,28 @@ class BenchmarkCallStats:
             "average_calls_per_fixture",
             float(self.average_calls_per_fixture),
         )
+        decision_costs = tuple(self.canonical_decision_costs)
+        matrix = tuple(self.canonical_rule_matrix)
+        if not all(
+            isinstance(item, CriterionDecisionCostSummary)
+            for item in decision_costs
+        ):
+            raise TypeError(
+                "canonical_decision_costs must contain CriterionDecisionCostSummary"
+            )
+        if not all(isinstance(item, CanonicalRuleDecisionRow) for item in matrix):
+            raise TypeError(
+                "canonical_rule_matrix must contain CanonicalRuleDecisionRow"
+            )
+        object.__setattr__(self, "canonical_decision_costs", decision_costs)
+        object.__setattr__(self, "canonical_rule_matrix", matrix)
+        matrix_cells = tuple(cell for row in matrix for cell in row.cells)
+        if sum(item.decisions for item in decision_costs) != len(matrix_cells):
+            raise ValueError("canonical decision counts must equal matrix cells")
+        if sum(item.provider_calls for item in decision_costs) != sum(
+            item.provider_calls for item in matrix_cells
+        ):
+            raise ValueError("canonical decision call costs must equal matrix calls")
 
 
 def run_evaluator_benchmark(
@@ -298,6 +411,10 @@ def calculate_observation_benchmark_report(
     benchmark_call_stats = None
     if telemetry:
         calls_per_fixture = tuple(item.total_provider_calls for item in telemetry)
+        canonical_rule_matrix = _canonical_rule_matrix(results)
+        canonical_cells = tuple(
+            cell for row in canonical_rule_matrix for cell in row.cells
+        )
         benchmark_call_stats = BenchmarkCallStats(
             total_provider_calls=sum(calls_per_fixture),
             average_calls_per_fixture=sum(calls_per_fixture) / len(calls_per_fixture),
@@ -308,6 +425,21 @@ def calculate_observation_benchmark_report(
             ),
             compliance_calls=sum(item.compliance_calls for item in telemetry),
             retry_calls=sum(item.retry_calls for item in telemetry),
+            canonical_decision_costs=tuple(
+                CriterionDecisionCostSummary(
+                    outcome=outcome,
+                    decisions=sum(
+                        cell.outcome is outcome for cell in canonical_cells
+                    ),
+                    provider_calls=sum(
+                        cell.provider_calls
+                        for cell in canonical_cells
+                        if cell.outcome is outcome
+                    ),
+                )
+                for outcome in BenchmarkCriterionOutcome
+            ),
+            canonical_rule_matrix=canonical_rule_matrix,
         )
 
     return EvaluatorBenchmarkReport(
@@ -354,6 +486,57 @@ def _observation_from_evaluation(evaluation: EvaluationResult) -> BenchmarkEvalu
         outcome=BenchmarkOutcome(evaluation.verdict.value),
         evaluation_result=evaluation,
         complete=True,
+    )
+
+
+def _canonical_rule_matrix(
+    results: tuple[FixtureBenchmarkResult, ...],
+) -> tuple[CanonicalRuleDecisionRow, ...]:
+    ordered_rules: list[str] = []
+    for result in results:
+        if result.call_stats is None:
+            continue
+        for criterion in result.call_stats.criteria:
+            if (
+                criterion.criterion_kind is CriterionKind.CANONICAL_RULE
+                and criterion.criterion_text not in ordered_rules
+            ):
+                ordered_rules.append(criterion.criterion_text)
+
+    return tuple(
+        CanonicalRuleDecisionRow(
+            criterion_text=rule,
+            cells=tuple(
+                _canonical_rule_cell(result.fixture_id, criterion)
+                for result in results
+                if result.call_stats is not None
+                for criterion in result.call_stats.criteria
+                if criterion.criterion_kind is CriterionKind.CANONICAL_RULE
+                and criterion.criterion_text == rule
+            ),
+        )
+        for rule in ordered_rules
+    )
+
+
+def _canonical_rule_cell(
+    fixture_id: str,
+    criterion: CriterionCallStats,
+) -> CanonicalRuleDecisionCell:
+    if criterion.evaluation_error:
+        outcome = BenchmarkCriterionOutcome.ERROR
+    else:
+        assert criterion.final_status is not None
+        outcome = BenchmarkCriterionOutcome(criterion.final_status.value)
+    return CanonicalRuleDecisionCell(
+        fixture_id=fixture_id,
+        outcome=outcome,
+        provider_calls=criterion.total_provider_calls,
+        applicability_condition_calls=criterion.applicability_condition_calls,
+        compliance_calls=criterion.compliance_calls,
+        retry_calls=criterion.retry_calls,
+        applicability=criterion.applicability,
+        not_applicable_resolution=criterion.not_applicable_resolution,
     )
 
 

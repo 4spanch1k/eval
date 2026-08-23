@@ -37,6 +37,7 @@ from eval_core.domain import (
     Scenario,
 )
 from eval_core.evaluator_benchmark import (
+    BenchmarkCriterionOutcome,
     EvaluatorBenchmarkReport,
     run_criterion_evaluator_benchmark,
     run_evaluator_benchmark,
@@ -426,6 +427,27 @@ def _print_benchmark_report(
         print(f"applicability-condition calls: {stats.applicability_condition_calls}")
         print(f"compliance calls: {stats.compliance_calls}")
         print(f"retry calls: {stats.retry_calls}")
+        print("\nCanonical decision-cost matrix")
+        for row in stats.canonical_rule_matrix:
+            print(f"Rule: {row.criterion_text}")
+            for cell in row.cells:
+                print(
+                    f"- {cell.fixture_id}: "
+                    f"{_format_criterion_outcome(cell.outcome)} "
+                    f"({cell.provider_calls} calls)"
+                )
+        print("\nCanonical decisions")
+        for item in stats.canonical_decision_costs:
+            print(
+                f"- {_format_criterion_outcome(item.outcome)}: "
+                f"{item.decisions}"
+            )
+        print("Provider calls by final decision")
+        for item in stats.canonical_decision_costs:
+            print(
+                f"- {_format_criterion_outcome(item.outcome)}: "
+                f"{item.provider_calls}"
+            )
     return 0
 
 
@@ -452,6 +474,25 @@ def _print_call_stats(stats: CriterionEvaluatorCallStats) -> None:
         )
         print(f"  attempts used: {criterion.attempts_used}")
         print(f"  total provider calls: {criterion.total_provider_calls}")
+        print(
+            "  final decision: "
+            f"{criterion.final_status.name if criterion.final_status else 'ERROR'}"
+        )
+        print(
+            "  applicability: "
+            f"{criterion.applicability.name if criterion.applicability else 'none'}"
+        )
+        if criterion.not_applicable_resolution is not None:
+            print(
+                "  not-applicable resolution: "
+                f"{criterion.not_applicable_resolution.name}"
+            )
+
+
+def _format_criterion_outcome(outcome: BenchmarkCriterionOutcome) -> str:
+    if outcome is BenchmarkCriterionOutcome.NOT_APPLICABLE:
+        return "NOT_APPLICABLE"
+    return outcome.name
 
 
 def _format_categories(categories: frozenset[IssueCategory]) -> str:

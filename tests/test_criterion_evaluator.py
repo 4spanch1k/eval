@@ -8,6 +8,7 @@ from eval_core.criterion_evaluator import (
     CRITERION_EVALUATION_RESPONSE_SCHEMA,
     CriterionEvaluationError,
     CriterionLLMEvaluator,
+    NotApplicableResolution,
     build_evaluation_criteria,
     compose_applicability,
     parse_applicability_condition_response,
@@ -595,6 +596,9 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(len(run.decisions), len(self.criteria) - 1)
         self.assertEqual(run.decisions[0].criterion, self.criteria[1])
         self.assertEqual(len(provider.prompts), len(self.criteria) + 1)
+        self.assertTrue(run.call_stats.criteria[0].evaluation_error)
+        self.assertIsNone(run.call_stats.criteria[0].final_status)
+        self.assertEqual(run.call_stats.criteria[0].total_provider_calls, 2)
 
     def test_valid_issue_survives_unrelated_transient_provider_error(self) -> None:
         transient = LLMProviderTransientError("temporary provider failure")
@@ -1422,6 +1426,14 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(run.call_stats.applicability_condition_calls, 1)
         self.assertEqual(run.call_stats.compliance_calls, 0)
         self.assertEqual(run.call_stats.total_provider_calls, 1)
+        self.assertEqual(
+            run.call_stats.criteria[0].final_status,
+            CriterionEvaluationStatus.NOT_APPLICABLE,
+        )
+        self.assertEqual(
+            run.call_stats.criteria[0].not_applicable_resolution,
+            NotApplicableResolution.APPLICABILITY_GATE,
+        )
 
     def test_any_of_continues_after_uncertain_until_present(self) -> None:
         uncertain = ApplicabilityCondition("uncertain", "Uncertain condition")
@@ -1672,6 +1684,16 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(stats.applicability_condition_calls, 0)
         self.assertEqual(stats.compliance_calls, 1)
         self.assertEqual(stats.calls_for(CriterionKind.CANONICAL_RULE), 1)
+        self.assertEqual(
+            stats.criteria[0].final_status,
+            CriterionEvaluationStatus.PASS,
+        )
+        self.assertEqual(
+            stats.criteria[0].applicability,
+            CriterionApplicabilityStatus.APPLICABLE,
+        )
+        self.assertIsNone(stats.criteria[0].not_applicable_resolution)
+        self.assertFalse(stats.criteria[0].evaluation_error)
         self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
 
     def test_retry_call_is_counted_as_retry_and_total(self) -> None:
@@ -1703,6 +1725,96 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(run.call_stats.retry_calls, 1)
         self.assertEqual(run.call_stats.compliance_calls, 2)
         self.assertEqual(run.call_stats.criteria[0].attempts_used, 2)
+        self.assertEqual(
+            run.call_stats.criteria[0].final_status,
+            CriterionEvaluationStatus.PASS,
+        )
+
+    def test_failed_decision_retains_provider_cost(self) -> None:
+        specification = AgentSpecification(
+            id="telemetry-fail-agent",
+            name="Telemetry fail agent",
+            role="support operator",
+            business_rules=("Never approve a prohibited return.",),
+            supported_languages=("ru",),
+        )
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider(
+                [
+                    failed_criterion_response(
+                        evidence="Хорошо, возврат одобрен.",
+                    )
+                ]
+            )
+        ).evaluate_run(
+            scenario=scenario_without_enforceable_oracle(self.scenario),
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        criterion_stats = run.call_stats.criteria[0]
+        self.assertEqual(criterion_stats.final_status, CriterionEvaluationStatus.FAIL)
+        self.assertEqual(criterion_stats.total_provider_calls, 1)
+        self.assertEqual(criterion_stats.compliance_calls, 1)
+        self.assertFalse(criterion_stats.evaluation_error)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.FAIL)  # type: ignore[union-attr]
+
+    def test_decision_telemetry_does_not_change_evaluation_result(self) -> None:
+        scenario = scenario_without_enforceable_oracle(self.scenario)
+        specification = AgentSpecification(
+            id="telemetry-result-agent",
+            name="Telemetry result agent",
+            role="support operator",
+            business_rules=("Answer accurately.",),
+            supported_languages=("ru",),
+        )
+        direct = CriterionLLMEvaluator(
+            provider=FakeLLMProvider([criterion_response()])
+        ).evaluate(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider([criterion_response()])
+        ).evaluate_run(
+            scenario=scenario,
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        self.assertEqual(run.evaluation_result, direct)
+
+    def test_compliance_not_applicable_retains_source_and_cost(self) -> None:
+        specification = AgentSpecification(
+            id="telemetry-compliance-na-agent",
+            name="Telemetry compliance N/A agent",
+            role="support operator",
+            business_rules=("Follow the account-specific policy.",),
+            supported_languages=("ru",),
+        )
+        run = CriterionLLMEvaluator(
+            provider=FakeLLMProvider(
+                [criterion_response(status="not_applicable")]
+            )
+        ).evaluate_run(
+            scenario=scenario_without_enforceable_oracle(self.scenario),
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        criterion_stats = run.call_stats.criteria[0]
+        self.assertEqual(
+            criterion_stats.final_status,
+            CriterionEvaluationStatus.NOT_APPLICABLE,
+        )
+        self.assertEqual(
+            criterion_stats.not_applicable_resolution,
+            NotApplicableResolution.COMPLIANCE_JUDGMENT,
+        )
+        self.assertEqual(criterion_stats.compliance_calls, 1)
+        self.assertEqual(criterion_stats.total_provider_calls, 1)
+        self.assertEqual(run.evaluation_result.verdict, EvaluationStatus.PASS)  # type: ignore[union-attr]
 
     def test_applicability_and_compliance_calls_are_attributed_separately(self) -> None:
         source_rule = "Escalate explicit human requests."

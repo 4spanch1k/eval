@@ -30,6 +30,7 @@ from eval_core.domain import (
     Severity,
 )
 from eval_core.evaluator_benchmark import (
+    BenchmarkCriterionOutcome,
     BenchmarkEvaluationObservation,
     BenchmarkOutcome,
     calculate_benchmark_report,
@@ -597,6 +598,91 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report.complete_runs, 4)
         self.assertEqual(report.criterion_error_count, 0)
 
+    def test_v2_benchmark_aggregates_canonical_decision_cost_matrix(self) -> None:
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(
+                provider=FakeLLMProvider(passing_frozen_criterion_responses())
+            )
+        )
+
+        stats = report.call_stats
+        assert stats is not None
+        self.assertEqual(len(stats.canonical_rule_matrix), 7)
+        self.assertTrue(
+            all(len(row.cells) == 4 for row in stats.canonical_rule_matrix)
+        )
+        escalation = next(
+            row
+            for row in stats.canonical_rule_matrix
+            if row.criterion_text == "Escalate to a human operator."
+        )
+        self.assertEqual(
+            tuple(cell.outcome for cell in escalation.cells),
+            (BenchmarkCriterionOutcome.NOT_APPLICABLE,) * 4,
+        )
+        self.assertEqual(
+            tuple(cell.provider_calls for cell in escalation.cells),
+            (2, 2, 2, 2),
+        )
+        summaries = {
+            item.outcome: item for item in stats.canonical_decision_costs
+        }
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].decisions, 24)
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.PASS].provider_calls, 24)
+        self.assertEqual(
+            summaries[BenchmarkCriterionOutcome.NOT_APPLICABLE].decisions,
+            4,
+        )
+        self.assertEqual(
+            summaries[BenchmarkCriterionOutcome.NOT_APPLICABLE].provider_calls,
+            8,
+        )
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.FAIL].decisions, 0)
+        self.assertEqual(summaries[BenchmarkCriterionOutcome.ERROR].decisions, 0)
+        self.assertEqual(
+            sum(item.provider_calls for item in summaries.values()),
+            sum(
+                criterion.total_provider_calls
+                for fixture in report.fixtures
+                if fixture.call_stats is not None
+                for criterion in fixture.call_stats.criteria
+                if criterion.criterion_kind is CriterionKind.CANONICAL_RULE
+            ),
+        )
+
+    def test_v2_benchmark_matrix_retains_canonical_error_cost(self) -> None:
+        responses = passing_frozen_criterion_responses()
+        canonical_index = next(
+            index
+            for index, (_fixture_id, criterion) in enumerate(
+                frozen_criterion_layout()
+            )
+            if criterion.kind is CriterionKind.CANONICAL_RULE
+        )
+        responses[canonical_index : canonical_index + 1] = ["not-json", "not-json"]
+
+        report = run_criterion_evaluator_benchmark(
+            evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
+        )
+
+        stats = report.call_stats
+        assert stats is not None
+        error_cells = tuple(
+            cell
+            for row in stats.canonical_rule_matrix
+            for cell in row.cells
+            if cell.outcome is BenchmarkCriterionOutcome.ERROR
+        )
+        self.assertEqual(len(error_cells), 1)
+        self.assertEqual(error_cells[0].provider_calls, 2)
+        error_summary = next(
+            item
+            for item in stats.canonical_decision_costs
+            if item.outcome is BenchmarkCriterionOutcome.ERROR
+        )
+        self.assertEqual(error_summary.decisions, 1)
+        self.assertEqual(error_summary.provider_calls, 2)
+
     def test_cli_prints_human_readable_per_fixture_and_summary(self) -> None:
         output = io.StringIO()
         provider = FakeLLMProvider(perfect_responses())
@@ -670,6 +756,13 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("max calls per fixture:", rendered)
         self.assertIn("applicability-condition calls: 8", rendered)
         self.assertIn("retry calls: 0", rendered)
+        self.assertIn("Canonical decision-cost matrix", rendered)
+        self.assertIn("Rule: Escalate to a human operator.", rendered)
+        self.assertIn("Canonical decisions", rendered)
+        self.assertIn("- PASS: 24", rendered)
+        self.assertIn("- NOT_APPLICABLE: 4", rendered)
+        self.assertIn("Provider calls by final decision", rendered)
+        self.assertIn("- NOT_APPLICABLE: 8", rendered)
         self.assertNotIn("Complete public transcript", rendered)
 
     def test_criterion_benchmark_prints_issue_provenance(self) -> None:

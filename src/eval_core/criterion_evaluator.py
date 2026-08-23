@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 
 from eval_core.domain import (
     AllOf,
@@ -39,6 +40,13 @@ from eval_core.providers.errors import LLMProviderTransientError
 
 
 MAX_CRITERION_ATTEMPTS = 2
+
+
+class NotApplicableResolution(StrEnum):
+    """Runtime phase that produced a criterion's NOT_APPLICABLE decision."""
+
+    APPLICABILITY_GATE = "applicability_gate"
+    COMPLIANCE_JUDGMENT = "compliance_judgment"
 
 CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -205,6 +213,10 @@ class CriterionCallStats:
     retry_calls: int
     applicability_condition_calls: int
     compliance_calls: int
+    final_status: CriterionEvaluationStatus | None
+    applicability: CriterionApplicabilityStatus | None
+    not_applicable_resolution: NotApplicableResolution | None
+    evaluation_error: bool
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion_kind, CriterionKind):
@@ -232,6 +244,40 @@ class CriterionCallStats:
             raise ValueError("applicability_call_needed must match applicability calls")
         if self.compliance_call_needed != bool(self.compliance_calls):
             raise ValueError("compliance_call_needed must match compliance calls")
+        if self.final_status is not None and not isinstance(
+            self.final_status,
+            CriterionEvaluationStatus,
+        ):
+            raise TypeError("final_status must be CriterionEvaluationStatus or None")
+        if self.applicability is not None and not isinstance(
+            self.applicability,
+            CriterionApplicabilityStatus,
+        ):
+            raise TypeError(
+                "applicability must be CriterionApplicabilityStatus or None"
+            )
+        if self.not_applicable_resolution is not None and not isinstance(
+            self.not_applicable_resolution,
+            NotApplicableResolution,
+        ):
+            raise TypeError(
+                "not_applicable_resolution must be NotApplicableResolution or None"
+            )
+        if not isinstance(self.evaluation_error, bool):
+            raise TypeError("evaluation_error must be a bool")
+        if self.evaluation_error == (self.final_status is not None):
+            raise ValueError(
+                "criterion telemetry must contain either a final status or an error"
+            )
+        if self.final_status is CriterionEvaluationStatus.NOT_APPLICABLE:
+            if self.not_applicable_resolution is None:
+                raise ValueError(
+                    "NOT_APPLICABLE telemetry requires a resolution source"
+                )
+        elif self.not_applicable_resolution is not None:
+            raise ValueError(
+                "only NOT_APPLICABLE telemetry may define a resolution source"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,6 +354,10 @@ class _MutableCriterionCallStats:
     retry_calls: int = 0
     applicability_condition_calls: int = 0
     compliance_calls: int = 0
+    final_status: CriterionEvaluationStatus | None = None
+    applicability: CriterionApplicabilityStatus | None = None
+    not_applicable_resolution: NotApplicableResolution | None = None
+    evaluation_error: bool = False
 
 
 @dataclass(slots=True)
@@ -345,6 +395,28 @@ class _CallTelemetryRecorder:
         else:
             raise ValueError("unknown provider-call phase")
 
+    def record_decision(self, decision: CriterionEvaluationDecision) -> None:
+        stats = self._stats_for(decision.criterion)
+        stats.final_status = decision.result.status
+        stats.applicability = decision.result.applicability
+        if decision.result.status is CriterionEvaluationStatus.NOT_APPLICABLE:
+            stats.not_applicable_resolution = (
+                NotApplicableResolution.APPLICABILITY_GATE
+                if decision.criterion.applicability_mode
+                is CriterionApplicabilityMode.CONDITIONAL
+                and not stats.compliance_calls
+                else NotApplicableResolution.COMPLIANCE_JUDGMENT
+            )
+
+    def record_error(self, error: CriterionEvaluationError) -> None:
+        self._stats_for(error.criterion).evaluation_error = True
+
+    def _stats_for(
+        self,
+        criterion: EvaluationCriterion,
+    ) -> _MutableCriterionCallStats:
+        return next(item for item in self._stats if item.criterion is criterion)
+
     def snapshot(self) -> CriterionEvaluatorCallStats:
         criterion_stats = tuple(
             CriterionCallStats(
@@ -362,6 +434,10 @@ class _CallTelemetryRecorder:
                 retry_calls=stats.retry_calls,
                 applicability_condition_calls=stats.applicability_condition_calls,
                 compliance_calls=stats.compliance_calls,
+                final_status=stats.final_status,
+                applicability=stats.applicability,
+                not_applicable_resolution=stats.not_applicable_resolution,
+                evaluation_error=stats.evaluation_error,
             )
             for stats in self._stats
             for criterion in (stats.criterion,)
@@ -560,16 +636,17 @@ class CriterionLLMEvaluator:
         errors: list[CriterionEvaluationError] = []
         for criterion in criteria:
             try:
-                decisions.append(
-                    self._evaluate_criterion(
-                        criterion=criterion,
-                        specification=specification,
-                        conversation=conversation,
-                        telemetry=telemetry,
-                    )
+                decision = self._evaluate_criterion(
+                    criterion=criterion,
+                    specification=specification,
+                    conversation=conversation,
+                    telemetry=telemetry,
                 )
+                decisions.append(decision)
+                telemetry.record_decision(decision)
             except CriterionEvaluationError as error:
                 errors.append(error)
+                telemetry.record_error(error)
 
         failed_count = sum(
             decision.result.status is CriterionEvaluationStatus.FAIL
