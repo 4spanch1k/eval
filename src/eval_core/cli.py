@@ -302,6 +302,12 @@ def _print_criterion_evaluation_run(
             print(f"    confidence: {condition.confidence:g}")
             print(f"    explanation: {condition.explanation}")
             print(f"    attempts: {condition_decision.attempts_used}")
+        if error.failed_condition is not None:
+            print(f"  unresolved condition: {error.failed_condition.id}")
+            print(f"    text: {error.failed_condition.description}")
+        for condition in error.skipped_conditions:
+            print(f"  skipped condition: {condition.id}")
+            print(f"    text: {condition.description}")
     if show_criteria:
         print("\nCriterion decisions:")
         if not run.decisions:
@@ -324,6 +330,13 @@ def _print_criterion_evaluation_run(
                 print(f"  confidence: {condition.confidence:g}")
                 print(f"  explanation: {condition.explanation}")
                 print(f"  attempts: {condition_decision.attempts_used}")
+            for condition in decision.skipped_conditions:
+                print("applicability_condition:")
+                print(f"  id: {condition.id}")
+                print(f"  text: {condition.description}")
+                print("  status: SKIPPED")
+                print("  evidence: none")
+                print("  attempts: 0")
             print(f"status: {result.status.name}")
             if result.status is CriterionEvaluationStatus.FAIL:
                 assert result.category is not None

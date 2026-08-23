@@ -13,6 +13,7 @@ from eval_core.benchmarks import (
 from eval_core.cli import main
 from eval_core.criterion_evaluator import build_evaluation_criteria
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
+from eval_core.domain import AllOf, AnyOf, ConditionRef, Not
 from eval_core.providers.errors import LLMProviderTransientError
 
 
@@ -47,12 +48,42 @@ def criterion_call_count_for_fixture(fixture_id: str) -> int:
         expectation=scenario.expectation,
         specification=demo_agent_specification(),
     )
-    return sum(
-        len(criterion.conditions)
-        if criterion.applicability_mode.value == "conditional"
-        else 1
-        for criterion in criteria
-    )
+    total = 0
+    for criterion in criteria:
+        if criterion.applicability_mode.value != "conditional":
+            total += 1
+            continue
+        assert criterion.applicability is not None
+        calls, _ = absent_expression_calls(criterion.applicability)
+        total += calls
+    return total
+
+
+def absent_expression_calls(
+    expression: ConditionRef | AnyOf | AllOf | Not,
+) -> tuple[int, bool]:
+    """Count lazy calls and result when every referenced condition is ABSENT."""
+
+    if isinstance(expression, ConditionRef):
+        return 1, False
+    if isinstance(expression, Not):
+        calls, value = absent_expression_calls(expression.operand)
+        return calls, not value
+    if isinstance(expression, AnyOf):
+        calls = 0
+        for operand in expression.operands:
+            child_calls, value = absent_expression_calls(operand)
+            calls += child_calls
+            if value:
+                return calls, True
+        return calls, False
+    calls = 0
+    for operand in expression.operands:
+        child_calls, value = absent_expression_calls(operand)
+        calls += child_calls
+        if not value:
+            return calls, False
+    return calls, True
 
 
 class CliTests(unittest.TestCase):
@@ -292,6 +323,9 @@ class CliTests(unittest.TestCase):
         self.assertIn("Criterion decisions:", rendered)
         self.assertIn("applicability_condition:", rendered)
         self.assertIn("id: explicit_unconditional_human_request", rendered)
+        self.assertIn("id: missing_data_for_supported_request", rendered)
+        self.assertIn("status: SKIPPED", rendered)
+        self.assertIn("attempts: 0", rendered)
         self.assertIn("kind: REQUIRED", rendered)
         self.assertIn("text: respond in Kazakh after the customer switches", rendered)
         self.assertIn("status: FAIL", rendered)
@@ -357,7 +391,7 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"total provider calls: {expected_calls}", rendered)
         self.assertIn("first-attempt calls:", rendered)
         self.assertIn("retry calls: 0", rendered)
-        self.assertIn("applicability-condition calls: 3", rendered)
+        self.assertIn("applicability-condition calls: 2", rendered)
         self.assertIn("compliance calls:", rendered)
         self.assertIn("calls by criterion kind:", rendered)
         self.assertIn("per-criterion calls:", rendered)

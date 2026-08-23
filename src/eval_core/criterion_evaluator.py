@@ -101,10 +101,14 @@ class CriterionEvaluationError(RuntimeError):
         criterion: EvaluationCriterion,
         attempt_errors: tuple[str, ...],
         condition_decisions: tuple[ApplicabilityConditionDecision, ...] = (),
+        skipped_conditions: tuple[ApplicabilityCondition, ...] = (),
+        failed_condition: ApplicabilityCondition | None = None,
     ) -> None:
         self.criterion = criterion
         self.attempt_errors = attempt_errors
         self.condition_decisions = tuple(condition_decisions)
+        self.skipped_conditions = tuple(skipped_conditions)
+        self.failed_condition = failed_condition
         super().__init__(
             f"criterion {criterion.kind.value!r} could not be evaluated after "
             f"{len(attempt_errors)} attempts: {attempt_errors[-1]}"
@@ -112,9 +116,12 @@ class CriterionEvaluationError(RuntimeError):
 
     @property
     def attempts_used(self) -> int:
-        if self.condition_decisions:
-            return max(item.attempts_used for item in self.condition_decisions)
-        return len(self.attempt_errors)
+        return max(
+            (
+                len(self.attempt_errors),
+                *(item.attempts_used for item in self.condition_decisions),
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +152,7 @@ class CriterionEvaluationDecision:
     result: CriterionEvaluationResult
     attempts_used: int
     condition_decisions: tuple[ApplicabilityConditionDecision, ...] = ()
+    skipped_conditions: tuple[ApplicabilityCondition, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.criterion, EvaluationCriterion):
@@ -168,6 +176,19 @@ class CriterionEvaluationDecision:
                 "condition_decisions must contain ApplicabilityConditionDecision values"
             )
         object.__setattr__(self, "condition_decisions", condition_decisions)
+        skipped_conditions = tuple(self.skipped_conditions)
+        if not all(
+            isinstance(item, ApplicabilityCondition) for item in skipped_conditions
+        ):
+            raise TypeError(
+                "skipped_conditions must contain ApplicabilityCondition values"
+            )
+        evaluated_ids = {
+            item.result.condition.id for item in condition_decisions
+        }
+        if evaluated_ids & {item.id for item in skipped_conditions}:
+            raise ValueError("a condition cannot be both evaluated and skipped")
+        object.__setattr__(self, "skipped_conditions", skipped_conditions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -610,38 +631,19 @@ class CriterionLLMEvaluator:
         conversation: Conversation,
         telemetry: _CallTelemetryRecorder | None = None,
     ) -> CriterionEvaluationDecision:
-        condition_decisions: list[ApplicabilityConditionDecision] = []
-        errors: list[str] = []
-        for condition in criterion.conditions:
-            try:
-                condition_decisions.append(
-                    self._evaluate_applicability_condition(
-                        criterion=criterion,
-                        condition=condition,
-                        specification=specification,
-                        conversation=conversation,
-                        telemetry=telemetry,
-                    )
-                )
-            except CriterionEvaluationError as error:
-                condition_decisions.extend(error.condition_decisions)
-                errors.extend(error.attempt_errors)
-                raise CriterionEvaluationError(
-                    criterion=criterion,
-                    attempt_errors=tuple(errors),
-                    condition_decisions=tuple(condition_decisions),
-                ) from error
-
         assert criterion.applicability is not None
-        status = compose_applicability(
-            expression=criterion.applicability,
-            condition_results=tuple(
-                decision.result for decision in condition_decisions
-            ),
+        status, condition_decisions, skipped_conditions = (
+            self._evaluate_applicability_expression(
+                criterion=criterion,
+                expression=criterion.applicability,
+                specification=specification,
+                conversation=conversation,
+                telemetry=telemetry,
+            )
         )
         applicability_evidence = _describe_composed_applicability(
             status=status,
-            decisions=tuple(condition_decisions),
+            decisions=condition_decisions,
         )
         if status is CriterionApplicabilityStatus.UNCERTAIN:
             raise CriterionEvaluationError(
@@ -649,7 +651,8 @@ class CriterionLLMEvaluator:
                 attempt_errors=(
                     "deterministic applicability remains uncertain after atomic condition evaluation",
                 ),
-                condition_decisions=tuple(condition_decisions),
+                condition_decisions=condition_decisions,
+                skipped_conditions=skipped_conditions,
             )
         if status is CriterionApplicabilityStatus.NOT_APPLICABLE:
             confidence = min(
@@ -671,7 +674,8 @@ class CriterionLLMEvaluator:
                 attempts_used=max(
                     decision.attempts_used for decision in condition_decisions
                 ),
-                condition_decisions=tuple(condition_decisions),
+                condition_decisions=condition_decisions,
+                skipped_conditions=skipped_conditions,
             )
 
         compliance_criterion = EvaluationCriterion(
@@ -691,7 +695,8 @@ class CriterionLLMEvaluator:
                 attempt_errors=(
                     "compliance response cannot be not_applicable after deterministic applicability",
                 ),
-                condition_decisions=tuple(condition_decisions),
+                condition_decisions=condition_decisions,
+                skipped_conditions=skipped_conditions,
             )
         return CriterionEvaluationDecision(
             criterion=criterion,
@@ -701,8 +706,102 @@ class CriterionLLMEvaluator:
                 applicability_evidence=applicability_evidence,
             ),
             attempts_used=attempts_used,
-            condition_decisions=tuple(condition_decisions),
+            condition_decisions=condition_decisions,
+            skipped_conditions=skipped_conditions,
         )
+
+    def _evaluate_applicability_expression(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        expression: ConditionRef | AnyOf | AllOf | Not,
+        specification: AgentSpecification,
+        conversation: Conversation,
+        telemetry: _CallTelemetryRecorder | None,
+    ) -> tuple[
+        CriterionApplicabilityStatus,
+        tuple[ApplicabilityConditionDecision, ...],
+        tuple[ApplicabilityCondition, ...],
+    ]:
+        """Resolve a boolean expression lazily with deterministic three-valued logic."""
+
+        conditions = {condition.id: condition for condition in criterion.conditions}
+        decisions: dict[str, ApplicabilityConditionDecision] = {}
+
+        def evaluate(node: ConditionRef | AnyOf | AllOf | Not) -> bool | None:
+            if isinstance(node, ConditionRef):
+                if node.condition_id not in decisions:
+                    decisions[node.condition_id] = self._evaluate_applicability_condition(
+                        criterion=criterion,
+                        condition=conditions[node.condition_id],
+                        specification=specification,
+                        conversation=conversation,
+                        telemetry=telemetry,
+                    )
+                status = decisions[node.condition_id].result.status
+                if status is ApplicabilityConditionStatus.PRESENT:
+                    return True
+                if status is ApplicabilityConditionStatus.ABSENT:
+                    return False
+                return None
+            if isinstance(node, Not):
+                value = evaluate(node.operand)
+                return None if value is None else not value
+            if isinstance(node, AnyOf):
+                uncertain = False
+                for operand in node.operands:
+                    value = evaluate(operand)
+                    if value is True:
+                        return True
+                    if value is None:
+                        uncertain = True
+                return None if uncertain else False
+            if isinstance(node, AllOf):
+                uncertain = False
+                for operand in node.operands:
+                    value = evaluate(operand)
+                    if value is False:
+                        return False
+                    if value is None:
+                        uncertain = True
+                return None if uncertain else True
+            raise TypeError("unsupported applicability expression node")
+
+        try:
+            composed = evaluate(expression)
+        except CriterionEvaluationError as error:
+            evaluated = tuple(decisions.values())
+            failed_id = (
+                error.failed_condition.id
+                if error.failed_condition is not None
+                else None
+            )
+            skipped = tuple(
+                condition
+                for condition in criterion.conditions
+                if condition.id not in decisions and condition.id != failed_id
+            )
+            raise CriterionEvaluationError(
+                criterion=criterion,
+                attempt_errors=error.attempt_errors,
+                condition_decisions=(*evaluated, *error.condition_decisions),
+                skipped_conditions=skipped,
+                failed_condition=error.failed_condition,
+            ) from error
+
+        evaluated = tuple(decisions.values())
+        skipped = tuple(
+            condition
+            for condition in criterion.conditions
+            if condition.id not in decisions
+        )
+        if composed is True:
+            status = CriterionApplicabilityStatus.APPLICABLE
+        elif composed is False:
+            status = CriterionApplicabilityStatus.NOT_APPLICABLE
+        else:
+            status = CriterionApplicabilityStatus.UNCERTAIN
+        return status, evaluated, skipped
 
     def _evaluate_applicability_condition(
         self,
@@ -758,6 +857,7 @@ class CriterionLLMEvaluator:
         raise CriterionEvaluationError(
             criterion=criterion,
             attempt_errors=tuple(errors),
+            failed_condition=condition,
         )
 
     def _evaluate_compliance(

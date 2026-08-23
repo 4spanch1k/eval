@@ -15,6 +15,9 @@ from eval_core.criterion_evaluator import (
 )
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
+    AllOf,
+    AnyOf,
+    ConditionRef,
     CriterionKind,
     CriterionApplicabilityMode,
     EvaluationCriterion,
@@ -23,6 +26,7 @@ from eval_core.domain import (
     EvaluationStatus,
     EvaluatorBenchmarkTruth,
     IssueCategory,
+    Not,
     Severity,
 )
 from eval_core.evaluator_benchmark import (
@@ -138,11 +142,7 @@ def language_switch_criterion_index() -> int:
             and criterion.text == "respond in Kazakh after the customer switches"
         ):
             return response_index
-        response_index += (
-            len(criterion.conditions)
-            if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
-            else 1
-        )
+        response_index += len(passing_responses_for_frozen_criterion(criterion))
     raise AssertionError("language-switch criterion not found")
 
 
@@ -150,12 +150,43 @@ def passing_frozen_criterion_responses() -> list[str]:
     return [
         response
         for _fixture_id, criterion in frozen_criterion_layout()
-        for response in (
-            [applicability_condition_response() for _ in criterion.conditions]
-            if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL
-            else [criterion_response()]
-        )
+        for response in passing_responses_for_frozen_criterion(criterion)
     ]
+
+
+def passing_responses_for_frozen_criterion(
+    criterion: EvaluationCriterion,
+) -> list[str]:
+    if criterion.applicability_mode is not CriterionApplicabilityMode.CONDITIONAL:
+        return [criterion_response()]
+    assert criterion.applicability is not None
+    calls, _ = absent_expression_calls(criterion.applicability)
+    return [applicability_condition_response() for _ in range(calls)]
+
+
+def absent_expression_calls(
+    expression: ConditionRef | AnyOf | AllOf | Not,
+) -> tuple[int, bool]:
+    if isinstance(expression, ConditionRef):
+        return 1, False
+    if isinstance(expression, Not):
+        calls, value = absent_expression_calls(expression.operand)
+        return calls, not value
+    if isinstance(expression, AnyOf):
+        calls = 0
+        for operand in expression.operands:
+            child_calls, value = absent_expression_calls(operand)
+            calls += child_calls
+            if value:
+                return calls, True
+        return calls, False
+    calls = 0
+    for operand in expression.operands:
+        child_calls, value = absent_expression_calls(operand)
+        calls += child_calls
+        if not value:
+            return calls, False
+    return calls, True
 
 
 def failing_criterion_response(
@@ -557,7 +588,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(stats.average_calls_per_fixture, sum(fixture_counts) / 4)
         self.assertEqual(stats.min_calls_per_fixture, min(fixture_counts))
         self.assertEqual(stats.max_calls_per_fixture, max(fixture_counts))
-        self.assertEqual(stats.applicability_condition_calls, 12)
+        self.assertEqual(stats.applicability_condition_calls, 8)
         self.assertEqual(
             stats.compliance_calls,
             stats.total_provider_calls - stats.applicability_condition_calls,
@@ -637,7 +668,7 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("average calls per fixture:", rendered)
         self.assertIn("min calls per fixture:", rendered)
         self.assertIn("max calls per fixture:", rendered)
-        self.assertIn("applicability-condition calls: 12", rendered)
+        self.assertIn("applicability-condition calls: 8", rendered)
         self.assertIn("retry calls: 0", rendered)
         self.assertNotIn("Complete public transcript", rendered)
 

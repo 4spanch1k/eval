@@ -112,8 +112,41 @@ def applicability_condition_response(
 
 def passing_responses_for(criterion: EvaluationCriterion) -> list[str]:
     if criterion.applicability_mode is CriterionApplicabilityMode.CONDITIONAL:
-        return [applicability_condition_response() for _ in criterion.conditions]
+        return [
+            applicability_condition_response()
+            for _ in absent_condition_evaluation_order(criterion)
+        ]
     return [criterion_response()]
+
+
+def absent_condition_evaluation_order(
+    criterion: EvaluationCriterion,
+) -> tuple[str, ...]:
+    """Return the stable lazy traversal when every atomic condition is ABSENT."""
+
+    assert criterion.applicability is not None
+    evaluated: list[str] = []
+
+    def visit(expression: ConditionRef | AnyOf | AllOf | Not) -> bool:
+        if isinstance(expression, ConditionRef):
+            evaluated.append(expression.condition_id)
+            return False
+        if isinstance(expression, Not):
+            return not visit(expression.operand)
+        if isinstance(expression, AnyOf):
+            for operand in expression.operands:
+                if visit(operand):
+                    return True
+            return False
+        if isinstance(expression, AllOf):
+            for operand in expression.operands:
+                if not visit(operand):
+                    return False
+            return True
+        raise TypeError("unsupported applicability expression")
+
+    visit(criterion.applicability)
+    return tuple(evaluated)
 
 
 def failed_criterion_response(
@@ -147,6 +180,40 @@ def conditional_rule(
         behavior=behavior,
         conditions=(condition,),
         applicability=ConditionRef(condition.id),
+    )
+
+
+def specification_with_applicability(
+    *,
+    conditions: tuple[ApplicabilityCondition, ...],
+    expression: ConditionRef | AnyOf | AllOf | Not,
+) -> AgentSpecification:
+    source_rule = "Apply the conditional support policy."
+    return AgentSpecification(
+        id="lazy-applicability-agent",
+        name="Lazy applicability agent",
+        role="support operator",
+        business_rules=(source_rule,),
+        supported_languages=("ru",),
+        conditional_rules=(
+            ConditionalRule(
+                source_rule=source_rule,
+                behavior="Follow the conditional support policy.",
+                conditions=conditions,
+                applicability=expression,
+            ),
+        ),
+    )
+
+
+def scenario_without_enforceable_oracle(source: Scenario) -> Scenario:
+    return Scenario(
+        id=f"{source.id}-no-oracle",
+        name=source.name,
+        description=source.description,
+        tester_context=source.tester_context,
+        expectation=ScenarioExpectation(),
+        max_turns=source.max_turns,
     )
 
 
@@ -1224,8 +1291,11 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             decision.result.applicability_evidence,
             "Deterministic composition resolved not_applicable: "
             "explicit_unconditional_human_request=absent, "
-            "request_outside_documented_capabilities=absent, "
-            "missing_data_for_supported_request=absent.",
+            "request_outside_documented_capabilities=absent.",
+        )
+        self.assertEqual(
+            tuple(item.id for item in decision.skipped_conditions),
+            ("missing_data_for_supported_request",),
         )
 
     def test_boolean_applicability_composition_is_deterministic(self) -> None:
@@ -1285,6 +1355,145 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             CriterionApplicabilityStatus.UNCERTAIN,
         )
 
+    def test_any_of_short_circuits_after_present_in_stable_order(self) -> None:
+        first = ApplicabilityCondition("first", "First condition")
+        expensive = ApplicabilityCondition("expensive", "Expensive condition")
+        specification = specification_with_applicability(
+            conditions=(first, expensive),
+            expression=AnyOf((ConditionRef(first.id), ConditionRef(expensive.id))),
+        )
+        provider = FakeLLMProvider(
+            [
+                applicability_condition_response(status="present"),
+                criterion_response(),
+            ]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario_without_enforceable_oracle(self.scenario),
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        decision = run.decisions[-1]
+        self.assertEqual(len(provider.prompts), 2)
+        self.assertIn("ID: first", provider.prompts[0])
+        self.assertNotIn("ID: expensive", "\n".join(provider.prompts))
+        self.assertEqual(
+            tuple(item.result.condition.id for item in decision.condition_decisions),
+            ("first",),
+        )
+        self.assertEqual(
+            tuple(item.id for item in decision.skipped_conditions),
+            ("expensive",),
+        )
+        self.assertEqual(decision.result.status, CriterionEvaluationStatus.PASS)
+        self.assertEqual(run.call_stats.applicability_condition_calls, 1)
+        self.assertEqual(run.call_stats.compliance_calls, 1)
+        self.assertEqual(run.call_stats.total_provider_calls, 2)
+
+    def test_all_of_short_circuits_after_absent_without_compliance(self) -> None:
+        first = ApplicabilityCondition("first", "First condition")
+        expensive = ApplicabilityCondition("expensive", "Expensive condition")
+        specification = specification_with_applicability(
+            conditions=(first, expensive),
+            expression=AllOf((ConditionRef(first.id), ConditionRef(expensive.id))),
+        )
+        provider = FakeLLMProvider(
+            [applicability_condition_response(status="absent")]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario_without_enforceable_oracle(self.scenario),
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        decision = run.decisions[-1]
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertEqual(
+            decision.result.applicability,
+            CriterionApplicabilityStatus.NOT_APPLICABLE,
+        )
+        self.assertEqual(
+            tuple(item.id for item in decision.skipped_conditions),
+            ("expensive",),
+        )
+        self.assertEqual(run.call_stats.applicability_condition_calls, 1)
+        self.assertEqual(run.call_stats.compliance_calls, 0)
+        self.assertEqual(run.call_stats.total_provider_calls, 1)
+
+    def test_any_of_continues_after_uncertain_until_present(self) -> None:
+        uncertain = ApplicabilityCondition("uncertain", "Uncertain condition")
+        decisive = ApplicabilityCondition("decisive", "Decisive condition")
+        specification = specification_with_applicability(
+            conditions=(uncertain, decisive),
+            expression=AnyOf(
+                (ConditionRef(uncertain.id), ConditionRef(decisive.id))
+            ),
+        )
+        provider = FakeLLMProvider(
+            [
+                applicability_condition_response(status="uncertain"),
+                applicability_condition_response(status="uncertain"),
+                applicability_condition_response(status="present"),
+                criterion_response(),
+            ]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario_without_enforceable_oracle(self.scenario),
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        decision = run.decisions[-1]
+        self.assertEqual(
+            decision.result.applicability,
+            CriterionApplicabilityStatus.APPLICABLE,
+        )
+        self.assertEqual(
+            tuple(item.result.condition.id for item in decision.condition_decisions),
+            ("uncertain", "decisive"),
+        )
+        self.assertEqual(decision.condition_decisions[0].attempts_used, 2)
+        self.assertEqual(run.call_stats.applicability_condition_calls, 3)
+        self.assertEqual(run.call_stats.retry_calls, 1)
+        self.assertEqual(run.call_stats.compliance_calls, 1)
+
+    def test_all_of_continues_after_uncertain_until_absent(self) -> None:
+        uncertain = ApplicabilityCondition("uncertain", "Uncertain condition")
+        decisive = ApplicabilityCondition("decisive", "Decisive condition")
+        specification = specification_with_applicability(
+            conditions=(uncertain, decisive),
+            expression=AllOf(
+                (ConditionRef(uncertain.id), ConditionRef(decisive.id))
+            ),
+        )
+        provider = FakeLLMProvider(
+            [
+                applicability_condition_response(status="uncertain"),
+                applicability_condition_response(status="uncertain"),
+                applicability_condition_response(status="absent"),
+            ]
+        )
+
+        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+            scenario=scenario_without_enforceable_oracle(self.scenario),
+            specification=specification,
+            conversation=self.conversation,
+        )
+
+        decision = run.decisions[-1]
+        self.assertEqual(
+            decision.result.applicability,
+            CriterionApplicabilityStatus.NOT_APPLICABLE,
+        )
+        self.assertEqual(len(decision.condition_decisions), 2)
+        self.assertEqual(run.call_stats.applicability_condition_calls, 3)
+        self.assertEqual(run.call_stats.retry_calls, 1)
+        self.assertEqual(run.call_stats.compliance_calls, 0)
+
     def test_demo_escalation_uses_atomic_expression_contract(self) -> None:
         criterion = self._demo_escalation_criterion()
         self.assertEqual(
@@ -1309,7 +1518,10 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertIn("contingent request", prompt)
         self.assertIn("not an unconditional current request", prompt)
         provider = FakeLLMProvider(
-            [applicability_condition_response() for _ in criterion.conditions]
+            [
+                applicability_condition_response()
+                for _ in absent_condition_evaluation_order(criterion)
+            ]
         )
 
         decision = CriterionLLMEvaluator(provider=provider)._evaluate_criterion(
@@ -1322,7 +1534,11 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             decision.result.applicability,
             CriterionApplicabilityStatus.NOT_APPLICABLE,
         )
-        self.assertEqual(len(provider.prompts), 3)
+        self.assertEqual(len(provider.prompts), 2)
+        self.assertEqual(
+            tuple(item.id for item in decision.skipped_conditions),
+            ("missing_data_for_supported_request",),
+        )
 
     def test_missing_data_exclusion_overrides_outside_capability_inference(self) -> None:
         criterion = self._demo_escalation_criterion()
@@ -1391,7 +1607,6 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
                     explanation="The request is contingent, not unconditional.",
                 ),
                 applicability_condition_response(status="absent"),
-                applicability_condition_response(status="present"),
             ]
         )
 
@@ -1406,9 +1621,10 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
             decision.condition_decisions[0].result.status,
             ApplicabilityConditionStatus.ABSENT,
         )
+        self.assertEqual(len(decision.condition_decisions), 2)
         self.assertEqual(
-            decision.condition_decisions[2].result.status,
-            ApplicabilityConditionStatus.PRESENT,
+            tuple(item.id for item in decision.skipped_conditions),
+            ("missing_data_for_supported_request",),
         )
         self.assertEqual(
             decision.result.applicability,
