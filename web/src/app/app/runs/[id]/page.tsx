@@ -1,10 +1,19 @@
 import Link from "next/link";
+import { ApiRunDetail } from "@/components/api-run-detail";
 import { MetricCard, PageHeader, VerdictBadge } from "@/components/ui";
+import { fetchDemoRun } from "@/lib/eval-api";
 import { conversationDetails, conversations } from "@/lib/product-data";
 
 export default async function TestRunDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ conversation?: string }> }) {
   const { id } = await params;
   const { conversation } = await searchParams;
+  if (id === "demo") {
+    const result = await fetchDemoRun();
+    if (!result.ok) {
+      return <ApiUnavailableState/>;
+    }
+    return <ApiRunDetail run={result.data} selectedConversationId={conversation}/>;
+  }
   const selectedId = conversation ?? "CONV-02";
   const selectedConversation = conversations.find((item) => item.id === selectedId);
   const detail = conversationDetails[selectedId];
@@ -26,4 +35,8 @@ export default async function TestRunDetailPage({ params, searchParams }: { para
       </> : <div className="panel conversation-empty"><strong>Conversation details are unavailable</strong><p>This demo fixture does not contain a transcript or evaluation for “{selectedId}”.</p><Link className="button" href={`/app/runs/${id}?conversation=CONV-02`}>Open available demo</Link></div>}
     </section>
   </div>;
+}
+
+function ApiUnavailableState() {
+  return <div className="page-stack"><div className="breadcrumb"><Link href="/app/runs">Test Runs</Link><span>/</span><span>demo</span></div><PageHeader title="Demo API Run" description="eval_core result via local API"/><section className="panel api-unavailable" role="status"><span className="demo-state">API unavailable</span><h2>Run API unavailable</h2><p>Start the Python API on port 8000 and reload this page.</p><code>PYTHONPATH=src uvicorn eval_api.app:app --reload --port 8000</code><Link className="button" href="/app/runs">Back to Test Runs</Link></section></div>;
 }
