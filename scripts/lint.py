@@ -1,4 +1,4 @@
-"""Small dependency-policy lint for the standard-library-only Milestone 0."""
+"""Small syntax and dependency-boundary lint for the Python packages."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_DIRECTORIES = (ROOT / "src", ROOT / "tests", ROOT / "scripts")
-FORBIDDEN_IMPORTS = {
+CORE_FORBIDDEN_IMPORTS = {
     "celery",
     "fastapi",
     "pydantic",
@@ -37,7 +37,14 @@ def main() -> int:
             except SyntaxError as error:
                 errors.append(f"{path.relative_to(ROOT)}:{error.lineno}: {error.msg}")
                 continue
-            forbidden = imported_roots(tree) & FORBIDDEN_IMPORTS
+            relative = path.relative_to(ROOT)
+            is_api_code = relative.parts[:2] == ("src", "eval_api")
+            is_api_test = relative.parts[:2] == ("tests", "api")
+            forbidden = (
+                set()
+                if is_api_code or is_api_test
+                else imported_roots(tree) & CORE_FORBIDDEN_IMPORTS
+            )
             if forbidden:
                 names = ", ".join(sorted(forbidden))
                 errors.append(f"{path.relative_to(ROOT)} imports forbidden runtime dependency: {names}")
@@ -46,7 +53,7 @@ def main() -> int:
         print("Lint failed:", *errors, sep="\n- ")
         return 1
 
-    print("Lint passed: no forbidden runtime dependencies or syntax errors.")
+    print("Lint passed: dependency boundaries and Python syntax are valid.")
     return 0
 
 
