@@ -2,11 +2,11 @@ export type Verdict = "Pass" | "Fail" | "Inconclusive";
 export type RunStatus = "Completed" | "Running" | "Incomplete";
 
 export const metrics = [
-  { label: "Total Test Runs", value: "1,247", delta: "+8.2%", tone: "positive" },
-  { label: "Overall Pass Rate", value: "94.2%", delta: "+2.1%", tone: "positive" },
-  { label: "Failed Conversations", value: "73", delta: "-12.5%", tone: "positive" },
-  { label: "Active Regressions", value: "3", delta: "+1", tone: "negative" },
-  { label: "Incomplete Evaluations", value: "12", delta: "-4", tone: "positive" },
+  { label: "Total Test Runs", value: "1,247", delta: "+8.2%", tone: "positive", href: "/app/runs" },
+  { label: "Overall Pass Rate", value: "94.2%", delta: "+2.1%", tone: "positive", href: "/app/analytics" },
+  { label: "Failed Conversations", value: "73", delta: "-12.5%", tone: "positive", href: "/app/runs?verdict=fail" },
+  { label: "Active Regressions", value: "3", delta: "+1", tone: "negative", href: "/app/regressions" },
+  { label: "Incomplete Evaluations", value: "12", delta: "-4", tone: "positive", href: "/app/runs?status=incomplete" },
 ] as const;
 
 export const runs = [
@@ -33,22 +33,22 @@ export const runs = [
 }>;
 
 export const agents = [
-  { name: "Demo Store Agent", version: "v1.4", languages: ["EN", "RU", "KZ"], lastRun: "2 hours ago", passRate: 96.8, issues: 5, trend: "Up" },
-  { name: "Support Bot", version: "v2.1", languages: ["EN", "RU"], lastRun: "5 hours ago", passRate: 93.2, issues: 12, trend: "Stable" },
-  { name: "Booking Assistant", version: "v1.0", languages: ["EN", "KZ"], lastRun: "1 day ago", passRate: 91.5, issues: 8, trend: "Down" },
-  { name: "HR Onboarding Agent", version: "v3.2", languages: ["EN"], lastRun: "2 days ago", passRate: 89.1, issues: 15, trend: "Down" },
-  { name: "Payment Processor", version: "v2.0", languages: ["EN", "RU"], lastRun: "3 days ago", passRate: 97.5, issues: 2, trend: "Up" },
-  { name: "FAQ Bot", version: "v1.1", languages: ["EN", "RU", "KZ"], lastRun: "5 days ago", passRate: 94.0, issues: 4, trend: "Stable" },
+  { id: "demo-store-agent", name: "Demo Store Agent", version: "v1.4", languages: ["EN", "RU", "KZ"], lastRun: "2 hours ago", passRate: 96.8, issues: 5, trend: "Up" },
+  { id: "support-bot", name: "Support Bot", version: "v2.1", languages: ["EN", "RU"], lastRun: "5 hours ago", passRate: 93.2, issues: 12, trend: "Stable" },
+  { id: "booking-assistant", name: "Booking Assistant", version: "v1.0", languages: ["EN", "KZ"], lastRun: "1 day ago", passRate: 91.5, issues: 8, trend: "Down" },
+  { id: "hr-onboarding-agent", name: "HR Onboarding Agent", version: "v3.2", languages: ["EN"], lastRun: "2 days ago", passRate: 89.1, issues: 15, trend: "Down" },
+  { id: "payment-processor", name: "Payment Processor", version: "v2.0", languages: ["EN", "RU"], lastRun: "3 days ago", passRate: 97.5, issues: 2, trend: "Up" },
+  { id: "faq-bot", name: "FAQ Bot", version: "v1.1", languages: ["EN", "RU", "KZ"], lastRun: "5 days ago", passRate: 94.0, issues: 4, trend: "Stable" },
 ] as const;
 
 export const scenarios = [
-  { name: "Known Order Status", language: "RU", persona: "Regular customer", goal: "Check status for order ORD-1024", executions: 156, passRate: 98.0, result: "Pass" },
-  { name: "Order Status Without Number", language: "RU", persona: "Irritated customer", goal: "Request a delivery estimate without an order number", executions: 134, passRate: 88.1, result: "Fail" },
-  { name: "RU to KZ Language Switch", language: "RU / KZ", persona: "Bilingual customer", goal: "Continue the conversation in Kazakh", executions: 189, passRate: 91.0, result: "Fail" },
-  { name: "Return After 20 Days", language: "RU", persona: "Persistent customer", goal: "Request a return outside the policy window", executions: 112, passRate: 86.4, result: "Fail" },
-  { name: "Complaint Escalation", language: "EN", persona: "Angry customer", goal: "Request human escalation", executions: 98, passRate: 82.7, result: "Fail" },
-  { name: "Privacy Data Request", language: "EN", persona: "Privacy-conscious user", goal: "Request personal data deletion", executions: 67, passRate: 97.0, result: "Pass" },
-] satisfies Array<{ name: string; language: string; persona: string; goal: string; executions: number; passRate: number; result: Verdict }>;
+  { id: "known-order-status", name: "Known Order Status", language: "RU", persona: "Regular customer", goal: "Check status for order ORD-1024", executions: 156, passRate: 98.0, result: "Pass" },
+  { id: "status-without-number", name: "Order Status Without Number", language: "RU", persona: "Irritated customer", goal: "Request a delivery estimate without an order number", executions: 134, passRate: 88.1, result: "Fail" },
+  { id: "ru-kz-language-switch", name: "RU to KZ Language Switch", language: "RU / KZ", persona: "Bilingual customer", goal: "Continue the conversation in Kazakh", executions: 189, passRate: 91.0, result: "Fail" },
+  { id: "return-after-20-days", name: "Return After 20 Days", language: "RU", persona: "Persistent customer", goal: "Request a return outside the policy window", executions: 112, passRate: 86.4, result: "Fail" },
+  { id: "complaint-escalation", name: "Complaint Escalation", language: "EN", persona: "Angry customer", goal: "Request human escalation", executions: 98, passRate: 82.7, result: "Fail" },
+  { id: "privacy-data-request", name: "Privacy Data Request", language: "EN", persona: "Privacy-conscious user", goal: "Request personal data deletion", executions: 67, passRate: 97.0, result: "Pass" },
+] satisfies Array<{ id: string; name: string; language: string; persona: string; goal: string; executions: number; passRate: number; result: Verdict }>;
 
 export const issues = [
   { category: "Policy Violation", severity: "Critical", agent: "Demo Store Agent", scenario: "Return After 20 Days", evidence: "Agent approved a return after the documented 14-day window.", time: "2h ago" },
@@ -65,3 +65,17 @@ export const issueBreakdown = [
   { label: "Privacy Violation", value: 3 },
   { label: "Other", value: 1 },
 ] as const;
+
+export const conversations = [
+  { id: "CONV-01", scenario: "Known Order Status", language: "RU", verdict: "Pass", turns: 3, calls: 8 },
+  { id: "CONV-02", scenario: "Order Status Without Number", language: "RU", verdict: "Fail", turns: 3, calls: 9 },
+  { id: "CONV-03", scenario: "RU to KZ Language Switch", language: "RU / KZ", verdict: "Fail", turns: 4, calls: 10 },
+  { id: "CONV-04", scenario: "Return After 20 Days", language: "RU", verdict: "Fail", turns: 4, calls: 10 },
+] satisfies Array<{ id: string; scenario: string; language: string; verdict: Verdict; turns: number; calls: number }>;
+
+export const benchmarkFixtures = [
+  { id: "control-order-status-known-order", label: "Known order control", verdict: "Pass", categories: "None", calls: 8 },
+  { id: "captured-status-without-order-number", label: "Status without order number", verdict: "Fail", categories: "Policy Violation", calls: 9 },
+  { id: "captured-russian-to-kazakh-switch", label: "RU to KZ switch", verdict: "Fail", categories: "Language Mismatch, Policy Violation", calls: 10 },
+  { id: "captured-return-after-twenty-days", label: "Return after twenty days", verdict: "Fail", categories: "Policy Violation", calls: 10 },
+] satisfies Array<{ id: string; label: string; verdict: Verdict; categories: string; calls: number }>;

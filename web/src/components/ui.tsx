@@ -10,9 +10,10 @@ export function PrimaryLink({ href, children }: { href: string; children: ReactN
   return <Link className="button button-primary" href={href}>{children}</Link>;
 }
 
-export function MetricCard({ label, value, delta, tone = "neutral", detail = "vs last week" }: { label: string; value: string; delta?: string; tone?: string; detail?: string }) {
+export function MetricCard({ label, value, delta, tone = "neutral", detail = "vs last week", href }: { label: string; value: string; delta?: string; tone?: string; detail?: string; href?: string }) {
   const direction = delta?.trim().startsWith("-") ? "↓" : "↑";
-  return <article className="metric-card"><p>{label}</p><strong>{value}</strong>{delta ? <div className={`metric-delta ${tone}`}><span>{direction} {delta}</span><small>{detail}</small></div> : null}</article>;
+  const content = <><p>{label}</p><strong>{value}</strong>{delta ? <div className={`metric-delta ${tone}`}><span>{direction} {delta}</span><small>{detail}</small></div> : null}{href ? <small className="metric-open">Open details →</small> : null}</>;
+  return href ? <Link className="metric-card metric-card-link" href={href}>{content}</Link> : <article className="metric-card">{content}</article>;
 }
 
 export function VerdictBadge({ value }: { value: Verdict }) {
