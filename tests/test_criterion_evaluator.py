@@ -8,6 +8,8 @@ from eval_core.criterion_evaluator import (
     CRITERION_EVALUATION_RESPONSE_SCHEMA,
     CriterionEvaluationError,
     CriterionLLMEvaluator,
+    CriterionProviderError,
+    CriterionProviderPhase,
     NotApplicableResolution,
     build_evaluation_criteria,
     compose_applicability,
@@ -627,15 +629,22 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(run.decisions[0].attempts_used, 1)
 
     def test_permanent_provider_error_is_not_silently_retried(self) -> None:
-        provider = FakeLLMProvider([LLMProviderError("authentication failed")])
+        original_error = LLMProviderError("authentication failed")
+        provider = FakeLLMProvider([original_error])
 
-        with self.assertRaisesRegex(LLMProviderError, "authentication failed"):
+        with self.assertRaises(CriterionProviderError) as raised:
             CriterionLLMEvaluator(provider=provider).evaluate_run(
                 scenario=self.scenario,
                 specification=self.specification,
                 conversation=self.conversation,
             )
 
+        self.assertEqual(str(raised.exception), "authentication failed")
+        self.assertEqual(raised.exception.criterion, self.criteria[0])
+        self.assertIs(raised.exception.phase, CriterionProviderPhase.COMPLIANCE)
+        self.assertEqual(raised.exception.attempt, 1)
+        self.assertIs(raised.exception.provider_error, original_error)
+        self.assertIs(raised.exception.__cause__, original_error)
         self.assertEqual(len(provider.prompts), 1)
 
     def test_two_failed_attempts_produce_explicit_evaluation_error(self) -> None:

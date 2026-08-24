@@ -23,7 +23,12 @@ from eval_core.domain import (
     ConversationStatus,
     Not,
 )
-from eval_core.providers.errors import LLMProviderTransientError
+from eval_core.providers.errors import LLMProviderError, LLMProviderTransientError
+from eval_core.providers.openrouter import (
+    OpenRouterRateLimitError,
+    OpenRouterRateLimitMetadata,
+    OpenRouterResponseDiagnostics,
+)
 
 
 def passing_criterion_response(prompt: str) -> str:
@@ -121,6 +126,84 @@ def absent_expression_calls(
 
 
 class CliTests(unittest.TestCase):
+    def test_provider_diagnostic_prints_safe_rate_limit_metadata(self) -> None:
+        class RateLimitedProvider:
+            def diagnose_structured(self, *, prompt: str, schema: object) -> str:
+                del prompt, schema
+                raise OpenRouterRateLimitError(
+                    metadata=OpenRouterRateLimitMetadata(
+                        retry_after="42",
+                        limit="100",
+                        remaining="0",
+                        reset=None,
+                    )
+                )
+
+        output = io.StringIO()
+        with patch(
+            "eval_core.cli.OpenRouterProvider.from_environment",
+            return_value=RateLimitedProvider(),
+        ), redirect_stderr(output):
+            result = main(
+                [
+                    "provider-diagnostic",
+                    "--fixture",
+                    CONTROL_EVALUATOR_FIXTURE_ID,
+                    "--criterion-index",
+                    "3",
+                ]
+            )
+
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            output.getvalue(),
+            "OpenRouter rate limit\n"
+            "HTTP status: 429\n"
+            "retry_after: 42\n"
+            "limit: 100\n"
+            "remaining: 0\n"
+            "reset: unavailable\n",
+        )
+
+    def test_benchmark_provider_error_prints_safe_evaluation_location(self) -> None:
+        class FatalProvider:
+            api_key = "sk-private-value"
+
+            def __init__(self) -> None:
+                self.prompt = ""
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                del schema
+                self.prompt = prompt
+                raise LLMProviderError(
+                    "OpenRouter response does not contain message content."
+                )
+
+        provider = FatalProvider()
+        output = io.StringIO()
+        with patch(
+            "eval_core.cli.DeepSeekProvider.from_environment",
+            return_value=provider,
+        ), redirect_stderr(output):
+            result = main(["benchmark-evaluator", "--evaluator", "criterion"])
+
+        rendered = output.getvalue()
+        self.assertEqual(result, 1)
+        self.assertIn("Benchmark provider error", rendered)
+        self.assertIn("fixture: control-order-status-known-order", rendered)
+        self.assertIn("criterion index: 0", rendered)
+        self.assertIn("criterion id: CONTROL_REQUEST_ORDER_NUMBER", rendered)
+        self.assertIn("kind: REQUIRED", rendered)
+        self.assertIn("criterion: request order number", rendered)
+        self.assertIn("phase: compliance", rendered)
+        self.assertIn("attempt: 1", rendered)
+        self.assertIn(
+            "OpenRouter response does not contain message content.", rendered
+        )
+        self.assertNotIn(provider.api_key, rendered)
+        self.assertNotIn(provider.prompt, rendered)
+        self.assertNotIn("reasoning", rendered.lower())
+
     def test_info_command_returns_current_milestone(self) -> None:
         output = io.StringIO()
 
@@ -130,6 +213,75 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("Eval Core", output.getvalue())
         self.assertIn("Milestone 3", output.getvalue())
+
+    def test_provider_diagnostic_prints_metadata_only(self) -> None:
+        class FakeDiagnosticProvider:
+            model = "stealth/ox-alpha"
+
+            def __init__(self) -> None:
+                self.prompt = ""
+
+            def diagnose_structured(
+                self,
+                *,
+                prompt: str,
+                schema: object,
+            ) -> OpenRouterResponseDiagnostics:
+                del schema
+                self.prompt = prompt
+                return OpenRouterResponseDiagnostics(
+                    http_status=200,
+                    response_json_valid=True,
+                    response_model="stealth/ox-alpha",
+                    choices_count=1,
+                    finish_reason="length",
+                    message_keys=("content", "reasoning"),
+                    content_status="null",
+                    content_type="null",
+                    content_char_length=None,
+                    reasoning_present=True,
+                    reasoning_details_present=False,
+                    tool_calls_present=False,
+                    refusal_present=False,
+                    prompt_tokens=111,
+                    completion_tokens=300,
+                    total_tokens=411,
+                    reasoning_tokens=290,
+                    request_max_tokens=300,
+                    request_max_completion_tokens=None,
+                    reasoning_config_explicit=False,
+                )
+
+        provider = FakeDiagnosticProvider()
+        output = io.StringIO()
+        with patch(
+            "eval_core.cli.OpenRouterProvider.from_environment",
+            return_value=provider,
+        ), redirect_stdout(output):
+            result = main(
+                [
+                    "provider-diagnostic",
+                    "--provider",
+                    "openrouter",
+                    "--fixture",
+                    CONTROL_EVALUATOR_FIXTURE_ID,
+                    "--criterion-index",
+                    "0",
+                ]
+            )
+
+        self.assertEqual(result, 0)
+        rendered = output.getvalue()
+        self.assertIn("HTTP status: 200", rendered)
+        self.assertIn("finish_reason: length", rendered)
+        self.assertIn("content: null", rendered)
+        self.assertIn("reasoning field exists: yes", rendered)
+        self.assertIn("usage reasoning_tokens: 290", rendered)
+        self.assertIn("request max_tokens: 300", rendered)
+        self.assertIn("reasoning config explicitly sent: no", rendered)
+        self.assertIn("Judge only this criterion.", provider.prompt)
+        self.assertNotIn("PRIVATE PROMPT TEXT", rendered)
+        self.assertNotIn("PRIVATE REASONING TEXT", rendered)
 
     def test_future_commands_are_explicitly_unavailable(self) -> None:
         output = io.StringIO()

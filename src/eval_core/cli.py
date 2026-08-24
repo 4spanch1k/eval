@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from eval_core import __version__
 from eval_core.benchmarks import (
@@ -16,6 +17,8 @@ from eval_core.criterion_evaluator import (
     CriterionEvaluationRun,
     CriterionEvaluatorCallStats,
     CriterionLLMEvaluator,
+    CRITERION_EVALUATION_RESPONSE_SCHEMA,
+    build_evaluation_criteria,
 )
 from eval_core.demo import (
     DeterministicDummyAgentAdapter,
@@ -38,6 +41,7 @@ from eval_core.domain import (
 )
 from eval_core.evaluator_benchmark import (
     BenchmarkCriterionOutcome,
+    BenchmarkProviderError,
     EvaluatorBenchmarkReport,
     run_criterion_evaluator_benchmark,
     run_evaluator_benchmark,
@@ -45,7 +49,16 @@ from eval_core.evaluator_benchmark import (
 from eval_core.llm_agent import LLMAgentAdapter
 from eval_core.llm_evaluator import EvaluatorResponseError, LLMEvaluator
 from eval_core.llm_tester import LLMSyntheticTester
-from eval_core.providers import DeepSeekProvider, LLMConfigurationError, LLMProviderError
+from eval_core.interfaces import LLMProvider
+from eval_core.prompts import build_criterion_evaluator_prompt
+from eval_core.providers import (
+    DeepSeekProvider,
+    LLMConfigurationError,
+    LLMProviderError,
+    OpenRouterProvider,
+    OpenRouterRateLimitError,
+)
+from eval_core.providers.openrouter import OpenRouterResponseDiagnostics
 from eval_core.runner import ConversationRunner
 
 
@@ -87,6 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print provider-call telemetry (criterion evaluator only)",
     )
+    _add_provider_options(evaluator_demo)
     benchmark = subparsers.add_parser(
         "benchmark-evaluator",
         help="score the evaluator against all frozen fixtures",
@@ -101,6 +115,44 @@ def build_parser() -> argparse.ArgumentParser:
         "--show-call-stats",
         action="store_true",
         help="print provider-call telemetry (criterion evaluator only)",
+    )
+    _add_provider_options(benchmark)
+    smoke_test = subparsers.add_parser(
+        "provider-smoke-test",
+        help="send one tiny non-sensitive structured request to a selected provider",
+    )
+    _add_provider_options(smoke_test)
+    diagnostic = subparsers.add_parser(
+        "provider-diagnostic",
+        help="send one frozen criterion-shaped request and print response metadata only",
+    )
+    diagnostic.add_argument(
+        "--provider",
+        choices=("openrouter",),
+        default="openrouter",
+        help="the diagnostic is intentionally limited to OpenRouter",
+    )
+    diagnostic.add_argument(
+        "--model",
+        default=None,
+        help="override the OpenRouter model; otherwise use OPENROUTER_MODEL",
+    )
+    diagnostic.add_argument(
+        "--fixture",
+        choices=(
+            CONTROL_EVALUATOR_FIXTURE_ID,
+            STATUS_WITHOUT_ORDER_NUMBER_FIXTURE_ID,
+            RU_TO_KZ_EVALUATOR_FIXTURE_ID,
+            RETURN_AFTER_TWENTY_DAYS_FIXTURE_ID,
+        ),
+        default=CONTROL_EVALUATOR_FIXTURE_ID,
+        help="frozen transcript used to build the exact criterion prompt",
+    )
+    diagnostic.add_argument(
+        "--criterion-index",
+        type=int,
+        default=0,
+        help="zero-based criterion index; defaults to the first benchmark criterion",
     )
     subparsers.add_parser("run", help="reserved for a future configurable conversation runner")
     subparsers.add_parser("regression", help="reserved for future run comparison")
@@ -164,7 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Error: --show-call-stats requires --evaluator criterion.", file=sys.stderr)
             return 2
         try:
-            provider = DeepSeekProvider.from_environment()
+            provider = _build_provider(provider_name=args.provider, model=args.model)
         except LLMConfigurationError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 2
@@ -209,22 +261,103 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Error: --show-call-stats requires --evaluator criterion.", file=sys.stderr)
             return 2
         try:
-            provider = DeepSeekProvider.from_environment()
+            provider = _build_provider(provider_name=args.provider, model=args.model)
         except LLMConfigurationError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 2
+        provider_model = getattr(provider, "model", None) or args.model
         try:
             report = (
                 run_criterion_evaluator_benchmark(
-                    evaluator=CriterionLLMEvaluator(provider=provider)
+                    evaluator=CriterionLLMEvaluator(provider=provider),
+                    provider=args.provider,
+                    model=provider_model,
                 )
                 if args.evaluator == "criterion"
-                else run_evaluator_benchmark(evaluator=LLMEvaluator(provider=provider))
+                else run_evaluator_benchmark(
+                    evaluator=LLMEvaluator(provider=provider),
+                    provider=args.provider,
+                    model=provider_model,
+                )
             )
+        except BenchmarkProviderError as error:
+            _print_benchmark_provider_error(error)
+            return 1
         except (EvaluatorResponseError, LLMProviderError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
         return _print_benchmark_report(report, show_call_stats=args.show_call_stats)
+
+    if args.command == "provider-smoke-test":
+        try:
+            provider = _build_provider(provider_name=args.provider, model=args.model)
+            response = provider.generate_structured(
+                prompt='Return exactly {"ok":true}.',
+                schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
+            )
+            parsed = json.loads(response)
+            if not isinstance(parsed, Mapping):
+                raise LLMProviderError(
+                    "Provider smoke test returned a non-object JSON response."
+                )
+        except LLMConfigurationError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 2
+        except (LLMProviderError, json.JSONDecodeError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        print(f"provider: {args.provider}")
+        print(f"model: {getattr(provider, 'model', None) or args.model or 'unknown'}")
+        print("response parsed: yes")
+        return 0
+
+    if args.command == "provider-diagnostic":
+        try:
+            provider = OpenRouterProvider.from_environment(model=args.model)
+            fixture = frozen_evaluator_fixture_by_id(args.fixture)
+            scenario = demo_scenario_by_id(fixture.scenario_id)
+            conversation = Conversation(
+                id=f"frozen:{fixture.id}",
+                scenario_id=fixture.scenario_id,
+                agent_id=fixture.agent_id,
+                messages=fixture.messages,
+                status=ConversationStatus.COMPLETED,
+            )
+            criteria = build_evaluation_criteria(
+                expectation=scenario.expectation,
+                specification=demo_agent_specification(),
+            )
+            if not 0 <= args.criterion_index < len(criteria):
+                print(
+                    f"Error: criterion index must be between 0 and {len(criteria) - 1}.",
+                    file=sys.stderr,
+                )
+                return 2
+            criterion = criteria[args.criterion_index]
+            prompt = build_criterion_evaluator_prompt(
+                specification=demo_agent_specification(),
+                conversation=conversation,
+                criterion=criterion,
+            )
+            diagnostics = provider.diagnose_structured(
+                prompt=prompt,
+                schema=CRITERION_EVALUATION_RESPONSE_SCHEMA,
+            )
+        except LLMConfigurationError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 2
+        except OpenRouterRateLimitError as error:
+            _print_openrouter_rate_limit(error)
+            return 1
+        except LLMProviderError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        _print_provider_diagnostic(
+            fixture_id=args.fixture,
+            criterion_index=args.criterion_index,
+            diagnostics=diagnostics,
+        )
+        return 0
 
     if args.command in {"run", "regression"}:
         print(f"'{args.command}' is not implemented in Milestone 3.")
@@ -257,6 +390,19 @@ def _print_result(
     return 1 if result.error else 0
 
 
+def _print_benchmark_provider_error(error: BenchmarkProviderError) -> None:
+    print("Benchmark provider error", file=sys.stderr)
+    print(f"fixture: {error.fixture_id}", file=sys.stderr)
+    print(f"criterion index: {error.criterion_index}", file=sys.stderr)
+    print(f"criterion id: {error.criterion_id or 'unavailable'}", file=sys.stderr)
+    print(f"kind: {error.criterion_kind.name}", file=sys.stderr)
+    print(f"criterion: {error.criterion_text}", file=sys.stderr)
+    print(f"phase: {error.phase.value}", file=sys.stderr)
+    print(f"attempt: {error.attempt}", file=sys.stderr)
+    print("provider error:", file=sys.stderr)
+    print(str(error.provider_error), file=sys.stderr)
+
+
 def _print_evaluation(*, fixture_id: str, evaluation: EvaluationResult) -> int:
     print(f"Fixture: {fixture_id}\n")
     print("Evaluation")
@@ -264,6 +410,68 @@ def _print_evaluation(*, fixture_id: str, evaluation: EvaluationResult) -> int:
     print(f"summary: {evaluation.summary}\n")
     _print_issues(evaluation)
     return 0
+
+
+def _print_provider_diagnostic(
+    *,
+    fixture_id: str,
+    criterion_index: int,
+    diagnostics: OpenRouterResponseDiagnostics,
+) -> None:
+    print("OpenRouter diagnostic")
+    print(f"fixture: {fixture_id}")
+    print(f"criterion index: {criterion_index}")
+    print(f"HTTP status: {diagnostics.http_status or 'unavailable'}")
+    print(f"response JSON: {'valid' if diagnostics.response_json_valid else 'invalid'}")
+    print(f"response model: {diagnostics.response_model or 'missing'}")
+    print(f"choices: {diagnostics.choices_count if diagnostics.choices_count is not None else 'unavailable'}")
+    print(f"finish_reason: {diagnostics.finish_reason}")
+    print(
+        "message keys: "
+        + (
+            ", ".join(diagnostics.message_keys)
+            if diagnostics.message_keys is not None
+            else "unavailable"
+        )
+    )
+    print(f"content: {diagnostics.content_status}")
+    print(f"content type: {diagnostics.content_type}")
+    if diagnostics.content_char_length is not None:
+        print(f"content character length: {diagnostics.content_char_length}")
+    print(f"reasoning field exists: {'yes' if diagnostics.reasoning_present else 'no'}")
+    print(
+        "reasoning_details exists: "
+        f"{'yes' if diagnostics.reasoning_details_present else 'no'}"
+    )
+    print(f"tool_calls exists: {'yes' if diagnostics.tool_calls_present else 'no'}")
+    print(f"refusal exists: {'yes' if diagnostics.refusal_present else 'no'}")
+    print(f"usage prompt_tokens: {_format_optional_int(diagnostics.prompt_tokens)}")
+    print(f"usage completion_tokens: {_format_optional_int(diagnostics.completion_tokens)}")
+    print(f"usage total_tokens: {_format_optional_int(diagnostics.total_tokens)}")
+    print(f"usage reasoning_tokens: {_format_optional_int(diagnostics.reasoning_tokens)}")
+    print(f"request max_tokens: {_format_optional_int(diagnostics.request_max_tokens)}")
+    print(
+        "request max_completion_tokens: "
+        f"{_format_optional_int(diagnostics.request_max_completion_tokens)}"
+    )
+    print(
+        "reasoning config explicitly sent: "
+        f"{'yes' if diagnostics.reasoning_config_explicit else 'no'}"
+    )
+
+
+def _print_openrouter_rate_limit(error: OpenRouterRateLimitError) -> None:
+    metadata = error.metadata
+    print("OpenRouter rate limit", file=sys.stderr)
+    print(f"HTTP status: {error.http_status}", file=sys.stderr)
+    print(f"retry_after: {metadata.retry_after or 'unavailable'}", file=sys.stderr)
+    print(f"limit: {metadata.limit or 'unavailable'}", file=sys.stderr)
+    print(f"remaining: {metadata.remaining or 'unavailable'}", file=sys.stderr)
+    print(f"reset: {metadata.reset or 'unavailable'}", file=sys.stderr)
+
+
+def _format_optional_int(value: int | None) -> str:
+    return str(value) if value is not None else "unavailable/not sent"
 
 
 def _print_criterion_evaluation_run(
@@ -381,6 +589,8 @@ def _print_benchmark_report(
     show_call_stats: bool = False,
 ) -> int:
     print("Evaluator Benchmark")
+    print(f"provider: {report.provider}")
+    print(f"model: {report.model or 'unknown'}")
     for fixture in report.fixtures:
         print(f"\nFixture: {fixture.fixture_id}")
         print(f"expected: {fixture.expected_verdict.name}")
@@ -613,3 +823,25 @@ def _format_criterion_outcome(outcome: BenchmarkCriterionOutcome) -> str:
 
 def _format_categories(categories: frozenset[IssueCategory]) -> str:
     return ", ".join(sorted(category.name for category in categories)) if categories else "none"
+
+
+def _add_provider_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--provider",
+        choices=("deepseek", "openrouter"),
+        default="deepseek",
+        help="select the LLM provider (default: deepseek)",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="override the selected provider model; currently supported for OpenRouter",
+    )
+
+
+def _build_provider(*, provider_name: str, model: str | None) -> LLMProvider:
+    if provider_name == "openrouter":
+        return OpenRouterProvider.from_environment(model=model)
+    if model is not None:
+        raise LLMConfigurationError("--model requires --provider openrouter.")
+    return DeepSeekProvider.from_environment()

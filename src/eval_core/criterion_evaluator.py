@@ -49,7 +49,7 @@ from eval_core.prompts import (
     build_applicability_condition_prompt,
     build_criterion_evaluator_prompt,
 )
-from eval_core.providers.errors import LLMProviderTransientError
+from eval_core.providers.errors import LLMProviderError, LLMProviderTransientError
 
 
 MAX_CRITERION_ATTEMPTS = 2
@@ -66,6 +66,13 @@ class NotApplicableResolution(StrEnum):
 class CoverageShadowOutcome(StrEnum):
     SAFE = "safe"
     UNSAFE = "unsafe"
+
+
+class CriterionProviderPhase(StrEnum):
+    """Provider-call phase that raised a fatal normalized error."""
+
+    APPLICABILITY_CONDITION = "applicability condition"
+    COMPLIANCE = "compliance"
 
 
 CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
@@ -150,6 +157,24 @@ class CriterionEvaluationError(RuntimeError):
                 *(item.attempts_used for item in self.condition_decisions),
             )
         )
+
+
+class CriterionProviderError(LLMProviderError):
+    """Fatal provider error annotated with its atomic evaluation location."""
+
+    def __init__(
+        self,
+        *,
+        criterion: EvaluationCriterion,
+        phase: CriterionProviderPhase,
+        attempt: int,
+        provider_error: LLMProviderError,
+    ) -> None:
+        self.criterion = criterion
+        self.phase = phase
+        self.attempt = attempt
+        self.provider_error = provider_error
+        super().__init__(str(provider_error))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1302,6 +1327,13 @@ class CriterionLLMEvaluator:
             except LLMProviderTransientError as error:
                 errors.append(str(error))
                 validation_error = None
+            except LLMProviderError as error:
+                raise CriterionProviderError(
+                    criterion=criterion,
+                    phase=CriterionProviderPhase.APPLICABILITY_CONDITION,
+                    attempt=attempt,
+                    provider_error=error,
+                ) from error
             except CriterionResponseError as error:
                 errors.append(str(error))
                 validation_error = str(error)
@@ -1350,6 +1382,13 @@ class CriterionLLMEvaluator:
             except LLMProviderTransientError as error:
                 errors.append(str(error))
                 validation_error = None
+            except LLMProviderError as error:
+                raise CriterionProviderError(
+                    criterion=attribution_criterion or criterion,
+                    phase=CriterionProviderPhase.COMPLIANCE,
+                    attempt=attempt,
+                    provider_error=error,
+                ) from error
             except CriterionResponseError as error:
                 errors.append(str(error))
                 validation_error = str(error)

@@ -6,10 +6,20 @@ from eval_core.providers.errors import (
     LLMProviderError,
     LLMProviderTransientError,
 )
+from eval_core.providers.openrouter import (
+    OpenRouterProvider,
+    OpenRouterRateLimitError,
+    OpenRouterRateLimitMetadata,
+    OpenRouterResponseDiagnostics,
+)
 
 __all__ = [
     "DeepSeekProvider",
     "LLMConfigurationError",
     "LLMProviderError",
     "LLMProviderTransientError",
+    "OpenRouterProvider",
+    "OpenRouterRateLimitError",
+    "OpenRouterRateLimitMetadata",
+    "OpenRouterResponseDiagnostics",
 ]

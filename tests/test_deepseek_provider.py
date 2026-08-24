@@ -31,7 +31,14 @@ class DeepSeekProviderTests(unittest.TestCase):
         )
 
     def test_provider_uses_deepseek_flash_defaults_from_environment(self) -> None:
-        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-key"}, clear=True):
+        with patch.dict(
+            os.environ,
+            {
+                "DEEPSEEK_API_KEY": "test-key",
+                "OPENROUTER_MAX_TOKENS": "1000",
+            },
+            clear=True,
+        ):
             provider = DeepSeekProvider.from_environment()
 
         self.assertEqual(provider.base_url, "https://api.deepseek.com")

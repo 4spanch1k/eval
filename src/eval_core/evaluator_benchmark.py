@@ -14,8 +14,11 @@ from eval_core.criterion_evaluator import (
     CriterionEvaluationRun,
     CriterionIssueProvenance,
     CriterionLLMEvaluator,
+    CriterionProviderError,
+    CriterionProviderPhase,
     CoverageShadowReport,
     NotApplicableResolution,
+    build_evaluation_criteria,
 )
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_core.domain import (
@@ -32,6 +35,7 @@ from eval_core.domain import (
     RoutingPrediction,
 )
 from eval_core.interfaces import Evaluator
+from eval_core.providers.errors import LLMProviderError
 
 
 TruthLoader = Callable[[], tuple[EvaluatorBenchmarkTruth, ...]]
@@ -49,6 +53,32 @@ class BenchmarkCriterionOutcome(StrEnum):
     NOT_APPLICABLE = "not_applicable"
     ERROR = "error"
     COVERAGE_DEDUP = "coverage_dedup"
+
+
+class BenchmarkProviderError(LLMProviderError):
+    """Fatal provider error annotated with its frozen benchmark location."""
+
+    def __init__(
+        self,
+        *,
+        fixture_id: str,
+        criterion_index: int,
+        criterion_id: str | None,
+        criterion_kind: CriterionKind,
+        criterion_text: str,
+        phase: CriterionProviderPhase,
+        attempt: int,
+        provider_error: LLMProviderError,
+    ) -> None:
+        self.fixture_id = fixture_id
+        self.criterion_index = criterion_index
+        self.criterion_id = criterion_id
+        self.criterion_kind = criterion_kind
+        self.criterion_text = criterion_text
+        self.phase = phase
+        self.attempt = attempt
+        self.provider_error = provider_error
+        super().__init__(str(provider_error))
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,6 +351,8 @@ class EvaluatorBenchmarkReport:
     inconclusive_runs: int
     criterion_error_count: int
     call_stats: BenchmarkCallStats | None = None
+    provider: str = "unknown"
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,6 +430,8 @@ def run_evaluator_benchmark(
     *,
     evaluator: Evaluator,
     truth_loader: TruthLoader | None = None,
+    provider: str = "unknown",
+    model: str | None = None,
 ) -> EvaluatorBenchmarkReport:
     """Evaluate every frozen fixture before loading and comparing offline truth."""
 
@@ -415,37 +449,75 @@ def run_evaluator_benchmark(
         )
         observations[fixture.id] = _observation_from_evaluation(evaluation)
 
-    return _score_after_loading_truth(observations, truth_loader=truth_loader)
+    return _score_after_loading_truth(
+        observations,
+        truth_loader=truth_loader,
+        provider=provider,
+        model=model,
+    )
 
 
 def run_criterion_evaluator_benchmark(
     *,
     evaluator: CriterionLLMEvaluator,
     truth_loader: TruthLoader | None = None,
+    provider: str = "unknown",
+    model: str | None = None,
 ) -> EvaluatorBenchmarkReport:
     """Evaluate all fixtures with V2 before loading offline benchmark truth."""
 
     observations: dict[str, BenchmarkEvaluationObservation] = {}
     for fixture in frozen_evaluator_fixtures():
-        run = evaluator.evaluate_run(
-            scenario=demo_scenario_by_id(fixture.scenario_id),
-            specification=demo_agent_specification(),
-            conversation=_fixture_conversation(
-                fixture.id,
-                fixture.scenario_id,
-                fixture.agent_id,
-                fixture.messages,
-            ),
+        scenario = demo_scenario_by_id(fixture.scenario_id)
+        specification = demo_agent_specification()
+        criteria = build_evaluation_criteria(
+            expectation=scenario.expectation,
+            specification=specification,
         )
+        try:
+            run = evaluator.evaluate_run(
+                scenario=scenario,
+                specification=specification,
+                conversation=_fixture_conversation(
+                    fixture.id,
+                    fixture.scenario_id,
+                    fixture.agent_id,
+                    fixture.messages,
+                ),
+            )
+        except CriterionProviderError as error:
+            criterion_index = criteria.index(error.criterion)
+            criterion_id = (
+                error.criterion.semantic_id.name
+                if error.criterion.semantic_id is not None
+                else None
+            )
+            raise BenchmarkProviderError(
+                fixture_id=fixture.id,
+                criterion_index=criterion_index,
+                criterion_id=criterion_id,
+                criterion_kind=error.criterion.kind,
+                criterion_text=error.criterion.text,
+                phase=error.phase,
+                attempt=error.attempt,
+                provider_error=error.provider_error,
+            ) from error
         observations[fixture.id] = observation_from_criterion_run(run)
 
-    return _score_after_loading_truth(observations, truth_loader=truth_loader)
+    return _score_after_loading_truth(
+        observations,
+        truth_loader=truth_loader,
+        provider=provider,
+        model=model,
+    )
 
 
 def calculate_benchmark_report(
     *,
     evaluations: Mapping[str, EvaluationResult],
     truth: tuple[EvaluatorBenchmarkTruth, ...],
+    provider: str = "unknown",
+    model: str | None = None,
 ) -> EvaluatorBenchmarkReport:
     """Score conclusive V1 evaluations using the shared benchmark model."""
 
@@ -453,13 +525,20 @@ def calculate_benchmark_report(
         fixture_id: _observation_from_evaluation(evaluation)
         for fixture_id, evaluation in evaluations.items()
     }
-    return calculate_observation_benchmark_report(observations=observations, truth=truth)
+    return calculate_observation_benchmark_report(
+        observations=observations,
+        truth=truth,
+        provider=provider,
+        model=model,
+    )
 
 
 def calculate_observation_benchmark_report(
     *,
     observations: Mapping[str, BenchmarkEvaluationObservation],
     truth: tuple[EvaluatorBenchmarkTruth, ...],
+    provider: str = "unknown",
+    model: str | None = None,
 ) -> EvaluatorBenchmarkReport:
     """Compare conclusive, incomplete, and inconclusive outcomes with offline truth."""
 
@@ -580,6 +659,8 @@ def calculate_observation_benchmark_report(
         inconclusive_runs=sum(not result.conclusive for result in results),
         criterion_error_count=sum(result.criterion_error_count for result in results),
         call_stats=benchmark_call_stats,
+        provider=provider,
+        model=model,
     )
 
 
@@ -751,6 +832,8 @@ def _score_after_loading_truth(
     observations: Mapping[str, BenchmarkEvaluationObservation],
     *,
     truth_loader: TruthLoader | None,
+    provider: str,
+    model: str | None,
 ) -> EvaluatorBenchmarkReport:
     if truth_loader is None:
         from eval_core.benchmarks import evaluator_benchmark_truth
@@ -759,6 +842,8 @@ def _score_after_loading_truth(
     return calculate_observation_benchmark_report(
         observations=observations,
         truth=truth_loader(),
+        provider=provider,
+        model=model,
     )
 
 

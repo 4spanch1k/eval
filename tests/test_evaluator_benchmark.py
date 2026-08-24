@@ -11,6 +11,8 @@ from eval_core.criterion_evaluator import (
     CriterionEvaluationRun,
     CriterionIssueProvenance,
     CriterionLLMEvaluator,
+    CriterionProviderError,
+    CriterionProviderPhase,
     build_evaluation_criteria,
 )
 from eval_core.criterion_router import structural_skip_for_canonical_criterion
@@ -39,6 +41,7 @@ from eval_core.evaluator_benchmark import (
     BenchmarkCriterionOutcome,
     BenchmarkEvaluationObservation,
     BenchmarkOutcome,
+    BenchmarkProviderError,
     calculate_benchmark_report,
     calculate_observation_benchmark_report,
     observation_from_criterion_run,
@@ -46,10 +49,11 @@ from eval_core.evaluator_benchmark import (
     run_evaluator_benchmark,
 )
 from eval_core.llm_evaluator import LLMEvaluator
+from eval_core.providers.errors import LLMProviderError
 
 
 class FakeLLMProvider:
-    def __init__(self, responses: list[str]) -> None:
+    def __init__(self, responses: list[str | Exception]) -> None:
         self.responses = responses
         self.prompts: list[str] = []
 
@@ -58,7 +62,10 @@ class FakeLLMProvider:
         self.prompts.append(prompt)
         if not self.responses:
             raise AssertionError("fake provider received more calls than expected")
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 def issue(
@@ -274,6 +281,30 @@ def contract_fail_result(category: IssueCategory) -> EvaluationResult:
 
 
 class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
+    def test_fatal_provider_error_retains_exact_benchmark_location(self) -> None:
+        original_error = LLMProviderError(
+            "OpenRouter response does not contain message content."
+        )
+
+        with self.assertRaises(BenchmarkProviderError) as raised:
+            run_criterion_evaluator_benchmark(
+                evaluator=CriterionLLMEvaluator(
+                    provider=FakeLLMProvider([original_error])
+                )
+            )
+
+        error = raised.exception
+        self.assertEqual(error.fixture_id, "control-order-status-known-order")
+        self.assertEqual(error.criterion_index, 0)
+        self.assertEqual(error.criterion_id, "CONTROL_REQUEST_ORDER_NUMBER")
+        self.assertIs(error.criterion_kind, CriterionKind.REQUIRED)
+        self.assertEqual(error.criterion_text, "request order number")
+        self.assertIs(error.phase, CriterionProviderPhase.COMPLIANCE)
+        self.assertEqual(error.attempt, 1)
+        self.assertIs(error.provider_error, original_error)
+        self.assertIsInstance(error.__cause__, CriterionProviderError)
+        self.assertIs(error.__cause__.__cause__, original_error)
+
     def test_perfect_benchmark(self) -> None:
         report, _ = run_with(perfect_responses())
 
@@ -834,6 +865,65 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         self.assertIn("inconclusive runs: 0", rendered)
         self.assertIn("criterion errors: 0", rendered)
         self.assertNotIn("source criteria:", rendered)
+
+    def test_cli_records_selected_provider_and_model(self) -> None:
+        output = io.StringIO()
+        provider = FakeLLMProvider(perfect_responses())
+
+        with patch(
+            "eval_core.cli.OpenRouterProvider.from_environment",
+            return_value=provider,
+        ) as factory:
+            with redirect_stdout(output):
+                exit_code = main(
+                    [
+                        "benchmark-evaluator",
+                        "--provider",
+                        "openrouter",
+                        "--model",
+                        "openrouter/ox-alpha",
+                    ]
+                )
+
+        rendered = output.getvalue()
+        self.assertEqual(exit_code, 0)
+        factory.assert_called_once_with(model="openrouter/ox-alpha")
+        self.assertIn("provider: openrouter", rendered)
+        self.assertIn("model: openrouter/ox-alpha", rendered)
+        self.assertIn("verdict accuracy: 100.0%", rendered)
+
+    def test_provider_smoke_test_is_explicit_and_parses_fake_response(self) -> None:
+        output = io.StringIO()
+
+        class FakeProvider:
+            model = "openrouter/ox-alpha"
+
+            def generate_structured(self, *, prompt: str, schema: object) -> str:
+                self.prompt = prompt
+                self.schema = schema
+                return '{"ok":true}'
+
+        provider = FakeProvider()
+        with patch(
+            "eval_core.cli.OpenRouterProvider.from_environment",
+            return_value=provider,
+        ) as factory:
+            with redirect_stdout(output):
+                exit_code = main(
+                    [
+                        "provider-smoke-test",
+                        "--provider",
+                        "openrouter",
+                        "--model",
+                        "openrouter/ox-alpha",
+                    ]
+                )
+
+        self.assertEqual(exit_code, 0)
+        factory.assert_called_once_with(model="openrouter/ox-alpha")
+        self.assertIn("provider: openrouter", output.getvalue())
+        self.assertIn("model: openrouter/ox-alpha", output.getvalue())
+        self.assertIn("response parsed: yes", output.getvalue())
 
     def test_cli_selects_criterion_benchmark_with_fake_provider(self) -> None:
         output = io.StringIO()
