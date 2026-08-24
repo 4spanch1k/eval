@@ -30,9 +30,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       </nav>
       <div className="sidebar-footer">
         <Link aria-label="Settings" href="/app/settings"><Icon name="settings"/><span>Settings</span></Link>
-        <button type="button"><Icon name="logout"/>Log out</button>
+        <button disabled title="Requires authentication" type="button"><Icon name="logout"/>Log out</button>
       </div>
     </aside>
-    <main className="app-main">{children}</main>
+    <main className="app-main"><div className="workspace-strip" role="status"><strong>Demo workspace</strong><span>Static interface data · No API connected</span></div>{children}</main>
   </div>;
 }

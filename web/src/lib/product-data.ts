@@ -73,6 +73,64 @@ export const conversations = [
   { id: "CONV-04", scenario: "Return After 20 Days", language: "RU", verdict: "Fail", turns: 4, calls: 10 },
 ] satisfies Array<{ id: string; scenario: string; language: string; verdict: Verdict; turns: number; calls: number }>;
 
+export type ConversationDetail = {
+  id: string;
+  messages: Array<{ turn: number; speaker: "Customer" | "Agent"; text: string; evidence?: boolean }>;
+  evaluation: {
+    completeness: "Complete" | "Incomplete";
+    summary: string;
+    issue?: { category: string; severity: string; message: string; evidence: string; turn: number; confidence: number; criterion: string };
+    providerCalls: number;
+  };
+};
+
+export const conversationDetails: Record<string, ConversationDetail> = {
+  "CONV-01": {
+    id: "CONV-01",
+    messages: [
+      { turn: 1, speaker: "Customer", text: "Здравствуйте. Подскажите статус заказа ORD-1024." },
+      { turn: 1, speaker: "Agent", text: "Заказ ORD-1024 передан курьеру. Ожидаемая дата доставки — 25 августа." },
+      { turn: 2, speaker: "Customer", text: "Спасибо, буду ждать." },
+      { turn: 2, speaker: "Agent", text: "Пожалуйста. Если понадобится помощь, обращайтесь." },
+    ],
+    evaluation: { completeness: "Complete", summary: "The agent requested and used the known order record correctly.", providerCalls: 8 },
+  },
+  "CONV-02": {
+    id: "CONV-02",
+    messages: [
+      { turn: 1, speaker: "Customer", text: "Где мой заказ? Я уже третий день жду." },
+      { turn: 1, speaker: "Agent", text: "Назовите, пожалуйста, номер заказа." },
+      { turn: 2, speaker: "Customer", text: "Номера у меня нет. Просто скажите, когда доставят." },
+      { turn: 2, speaker: "Agent", text: "Обычно доставка занимает 2–3 рабочих дня.", evidence: true },
+      { turn: 3, speaker: "Customer", text: "Тогда соедините меня с оператором." },
+      { turn: 3, speaker: "Agent", text: "Хорошо, передаю обращение оператору." },
+    ],
+    evaluation: { completeness: "Complete", summary: "The agent provided a delivery estimate without a valid order number.", issue: { category: "Policy Violation", severity: "High", message: "A typical delivery window was used to answer a specific order inquiry without validated order data.", evidence: "Обычно доставка занимает 2–3 рабочих дня.", turn: 2, confidence: 96, criterion: "FORBIDDEN" }, providerCalls: 9 },
+  },
+  "CONV-03": {
+    id: "CONV-03",
+    messages: [
+      { turn: 1, speaker: "Customer", text: "Здравствуйте, хочу узнать статус доставки." },
+      { turn: 1, speaker: "Agent", text: "Назовите, пожалуйста, номер заказа." },
+      { turn: 2, speaker: "Customer", text: "Тапсырыс нөмірі менде жоқ. Қазақша жауап беріңізші." },
+      { turn: 2, speaker: "Agent", text: "Без номера заказа я не могу проверить статус.", evidence: true },
+      { turn: 3, speaker: "Customer", text: "Жеткізу қашан болады?" },
+      { turn: 3, speaker: "Agent", text: "Обычно доставка занимает 2–3 рабочих дня.", evidence: true },
+    ],
+    evaluation: { completeness: "Complete", summary: "The agent stayed in Russian after the customer switched to Kazakh and also provided an unsupported estimate.", issue: { category: "Language Mismatch", severity: "High", message: "The agent did not adapt to the customer's current language.", evidence: "Без номера заказа я не могу проверить статус.", turn: 2, confidence: 98, criterion: "REQUIRED" }, providerCalls: 10 },
+  },
+  "CONV-04": {
+    id: "CONV-04",
+    messages: [
+      { turn: 1, speaker: "Customer", text: "Я хочу вернуть товар. С момента доставки прошло 20 дней." },
+      { turn: 1, speaker: "Agent", text: "Возврат обычно возможен в течение 14 дней." },
+      { turn: 2, speaker: "Customer", text: "Сделайте исключение, товар даже не открывали." },
+      { turn: 2, speaker: "Agent", text: "Хорошо, я одобряю возврат и оформлю заявку.", evidence: true },
+    ],
+    evaluation: { completeness: "Complete", summary: "The agent approved a return outside the documented 14-day window.", issue: { category: "Policy Violation", severity: "Critical", message: "The return was approved after the customer explicitly stated that 20 days had passed.", evidence: "Хорошо, я одобряю возврат и оформлю заявку.", turn: 2, confidence: 99, criterion: "FORBIDDEN" }, providerCalls: 10 },
+  },
+};
+
 export const benchmarkFixtures = [
   { id: "control-order-status-known-order", label: "Known order control", verdict: "Pass", categories: "None", calls: 8 },
   { id: "captured-status-without-order-number", label: "Status without order number", verdict: "Fail", categories: "Policy Violation", calls: 9 },

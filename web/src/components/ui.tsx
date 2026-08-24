@@ -25,9 +25,9 @@ export function StatusBadge({ value }: { value: RunStatus }) {
 }
 
 export function FilterButton({ children }: { children: ReactNode }) {
-  return <button className="filter-button" type="button">{children}<span aria-hidden="true">⌄</span></button>;
+  return <button className="filter-button" disabled title="Filtering requires API data" type="button">{children}<span aria-hidden="true">⌄</span></button>;
 }
 
 export function SearchField({ placeholder }: { placeholder: string }) {
-  return <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label={placeholder} placeholder={placeholder} /></label>;
+  return <label className="search-field"><span aria-hidden="true">⌕</span><input aria-label={`${placeholder} — requires API`} disabled placeholder={`${placeholder} · Requires API`} /></label>;
 }

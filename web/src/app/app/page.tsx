@@ -4,7 +4,7 @@ import { issueBreakdown, issues, metrics, runs } from "@/lib/product-data";
 
 export default function OverviewPage() {
   return <div className="page-stack overview-page">
-    <PageHeader title="Overview" description="Reliability signals from the last 7 days." actions={<><span className="demo-state">Demo workspace</span><button className="button" type="button">Last 7 days</button><PrimaryLink href="/app/runs/new">＋ New Test Run</PrimaryLink></>} />
+    <PageHeader title="Overview" description="Reliability signals from the last 7 days." actions={<><button className="button" disabled title="Date filtering requires API data" type="button">Last 7 days · Demo</button><PrimaryLink href="/app/runs/new">＋ New Test Run</PrimaryLink></>} />
 
     <section className="metric-grid five" aria-label="Reliability summary">
       {metrics.map((metric) => <MetricCard key={metric.label} {...metric} />)}
