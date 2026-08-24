@@ -1,0 +1,7 @@
+import Link from "next/link";
+import { PageHeader } from "@/components/ui";
+import { scenarios } from "@/lib/product-data";
+
+export default function NewRunPage() {
+  return <div className="page-stack narrow-page"><PageHeader title="New Test Run" description="Select an agent and the scenarios you want to evaluate."/><form className="setup-form"><fieldset><legend><span>1</span>Select agent and version</legend><label>Agent<select defaultValue="demo"><option value="demo">Demo Store Agent</option></select></label><label>Version<select defaultValue="v1.4"><option>v1.4</option><option>v1.3</option></select></label></fieldset><fieldset><legend><span>2</span>Select scenarios</legend><div className="scenario-picker">{scenarios.slice(0,4).map((scenario, index) => <label key={scenario.name}><input defaultChecked={index < 3} type="checkbox"/><span><strong>{scenario.name}</strong><small>{scenario.language} · {scenario.persona}</small></span></label>)}</div></fieldset><fieldset><legend><span>3</span>Configure run</legend><label>Maximum turns<input defaultValue="4" type="number" min="1"/></label><label>Conversations per scenario<input defaultValue="1" type="number" min="1"/></label></fieldset><footer><div><strong>3 scenarios selected</strong><span>3 estimated conversations</span></div><div><Link className="button" href="/app/runs">Cancel</Link><button className="button button-primary" type="button">Start Test Run</button></div></footer></form></div>;
+}

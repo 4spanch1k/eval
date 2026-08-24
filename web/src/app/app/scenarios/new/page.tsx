@@ -1,0 +1,6 @@
+import Link from "next/link";
+import { PageHeader } from "@/components/ui";
+
+export default function NewScenarioPage() {
+  return <div className="page-stack narrow-page"><PageHeader title="Create Scenario" description="Define the customer context separately from the evaluation contract."/><form className="setup-form"><fieldset><legend>Tester visible context</legend><label>Persona<input placeholder="Irritated customer"/></label><label>Language<select><option>Russian</option><option>Kazakh</option><option>English</option></select></label><label className="full">Goal<textarea rows={3}/></label><label className="full">Behavior constraints<textarea rows={4}/></label></fieldset><fieldset><legend>Evaluation only</legend><p className="fieldset-note">This information is never shared with the synthetic customer or tested agent.</p><label className="full">Required behaviors<textarea rows={4}/></label><label className="full">Forbidden behaviors<textarea rows={4}/></label><label className="full">Expected outcome<textarea rows={3}/></label></fieldset><footer><span>Tester context and evaluation data remain isolated.</span><div><Link className="button" href="/app/scenarios">Cancel</Link><button className="button button-primary" type="button">Save Scenario</button></div></footer></form></div>;
+}
