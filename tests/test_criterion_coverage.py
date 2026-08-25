@@ -46,6 +46,12 @@ def response(status: str, *, category: str | None = None) -> str:
             "severity": "high" if failed else None,
             "turn_index": 1 if failed else None,
             "evidence": "Bad answer" if failed else None,
+            "trigger_evidence": [],
+            "severity_reason": (
+                "High severity because the covered rule was violated."
+                if failed
+                else None
+            ),
             "confidence": 0.9,
             "explanation": "Atomic coverage test decision.",
         }

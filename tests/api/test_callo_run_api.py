@@ -68,6 +68,8 @@ class PassProvider:
                 "severity": None,
                 "turn_index": None,
                 "evidence": None,
+                "trigger_evidence": [],
+                "severity_reason": None,
                 "confidence": 0.99,
                 "explanation": "The supplied criterion is satisfied.",
             }

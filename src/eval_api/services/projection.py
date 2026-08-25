@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from eval_api.models import ConversationResultResponse, EvidenceResponse, IssueResponse
+from eval_api.models import (
+    ConversationResultResponse,
+    EvidenceKind,
+    EvidenceResponse,
+    IssueResponse,
+)
 from eval_core.criterion_evaluator import CriterionEvaluationRun
 from eval_core.domain import Conversation
 
@@ -29,6 +34,25 @@ def project_conversation(
         message = conversation.messages[issue.turn_index]
         provenance = provenance_by_issue.get(issue)
         criterion = provenance.source_criteria[0] if provenance is not None else None
+        source_results = provenance.source_results if provenance is not None else ()
+        trigger_evidence: list[EvidenceResponse] = []
+        seen_triggers: set[tuple[int, str]] = set()
+        for source_result in source_results:
+            for trigger in source_result.trigger_evidence:
+                identity = (trigger.turn_index, trigger.evidence)
+                if identity in seen_triggers:
+                    continue
+                seen_triggers.add(identity)
+                trigger_message = conversation.messages[trigger.turn_index]
+                trigger_evidence.append(
+                    EvidenceResponse(
+                        turn_index=trigger.turn_index,
+                        speaker=trigger_message.speaker,
+                        text=trigger.evidence,
+                        kind=EvidenceKind.TRIGGER,
+                    )
+                )
+        source_result = source_results[0] if source_results else None
         issues.append(
             IssueResponse(
                 id=f"{conversation.id}:issue:{index}",
@@ -36,11 +60,18 @@ def project_conversation(
                 severity=issue.severity,
                 message=issue.category.value.replace("_", " ").title(),
                 explanation=issue.message,
+                severity_reason=(
+                    source_result.severity_reason
+                    if source_result is not None
+                    else None
+                ),
                 evidence=(
+                    *trigger_evidence,
                     EvidenceResponse(
                         turn_index=issue.turn_index,
                         speaker=message.speaker,
                         text=issue.evidence,
+                        kind=EvidenceKind.VIOLATION,
                     ),
                 ),
                 criterion_id=(

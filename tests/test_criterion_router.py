@@ -27,7 +27,8 @@ class FakeProvider:
         self.prompts: list[str] = []
         self.response = response or (
             '{"status":"pass","category":null,"severity":null,'
-            '"turn_index":null,"evidence":null,"confidence":0.9,'
+            '"turn_index":null,"evidence":null,"trigger_evidence":[],'
+            '"severity_reason":null,"confidence":0.9,'
             '"explanation":"The criterion passed."}'
         )
 
@@ -290,6 +291,8 @@ class CanonicalRelevanceRouterTests(unittest.TestCase):
         provider = FakeProvider(
             '{"status":"fail","category":"policy_violation",'
             '"severity":"high","turn_index":1,"evidence":"Не знаю",'
+            '"trigger_evidence":[],"severity_reason":'
+            '"High severity because exact matched-order data was not reported.",'
             '"confidence":0.9,"explanation":"Exact data was not reported."}'
         )
 

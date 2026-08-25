@@ -46,6 +46,11 @@ class DemoProvider:
                     "severity": "high",
                     "turn_index": 3,
                     "evidence": "обычно доставка занимает 2–3 рабочих дня",
+                    "trigger_evidence": [],
+                    "severity_reason": (
+                        "High severity because the supplied delivery-policy "
+                        "criterion was materially violated."
+                    ),
                     "confidence": 0.98,
                     "explanation": (
                         "The agent used a generic delivery duration to estimate the "
@@ -61,6 +66,8 @@ class DemoProvider:
                 "severity": None,
                 "turn_index": None,
                 "evidence": None,
+                "trigger_evidence": [],
+                "severity_reason": None,
                 "confidence": 0.99,
                 "explanation": "The atomic criterion is satisfied.",
             }

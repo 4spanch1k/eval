@@ -15,6 +15,11 @@ class RunStatus(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+class EvidenceKind(StrEnum):
+    TRIGGER = "trigger"
+    VIOLATION = "violation"
+
+
 class ApiModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -27,6 +32,7 @@ class EvidenceResponse(ApiModel):
     turn_index: int = Field(ge=0)
     speaker: MessageSpeaker
     text: str = Field(min_length=1)
+    kind: EvidenceKind = EvidenceKind.VIOLATION
 
 
 class IssueResponse(ApiModel):
@@ -35,6 +41,7 @@ class IssueResponse(ApiModel):
     severity: Severity
     message: str = Field(min_length=1)
     explanation: str = Field(min_length=1)
+    severity_reason: str | None = Field(default=None, min_length=1)
     evidence: tuple[EvidenceResponse, ...]
     criterion_id: str | None = None
     criterion_text: str | None = None

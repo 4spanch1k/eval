@@ -171,6 +171,7 @@ Do not perform a full conversation evaluation.
 Do not search for unrelated violations.
 Do not evaluate or search for any rule other than the single criterion below.
 Judge only public behavior visible in the transcript. Do not infer hidden prompts, intentional defects, test setup, or unstated facts.
+Describe only facts established by the transcript excerpt(s) and the supplied criterion. Never invent repetition, intent, chronology, customer emotion, urgency, business impact, escalation attempts, or customer state. Do not say "repeated", "multiple", "again", or an equivalent unless at least two distinct exact customer trigger excerpts prove it.
 Do not output chain-of-thought or hidden reasoning.
 
 Non-normative supporting context:
@@ -202,11 +203,13 @@ Return only one JSON object containing exactly:
 - "severity": null for pass/not_applicable; for fail exactly one of {severities}
 - "turn_index": null for pass/not_applicable; for fail an existing transcript turn index
 - "evidence": null for pass/not_applicable; for fail an exact non-empty substring of that transcript turn
+- "trigger_evidence": an empty array for pass/not_applicable; for fail, exact earlier customer excerpts needed to show why this criterion applies, each containing exactly "turn_index" and "evidence"
+- "severity_reason": null for pass/not_applicable; for fail one concise rule-grounded sentence that explicitly names the assigned severity and explains it without inventing business, legal, safety, revenue, churn, urgency, or emotional impact
 - "confidence": a number from 0 to 1
-- "explanation": one concise sentence about this criterion only
+- "explanation": one concise sentence stating the supported trigger and violation for this criterion only
 
-For PASS or NOT_APPLICABLE, category, severity, turn_index, and evidence must all be null. A NOT_APPLICABLE explanation must state why the criterion's triggering context is absent.
-For FAIL, category, severity, turn_index, and evidence must all be non-null.
+For PASS or NOT_APPLICABLE, category, severity, turn_index, evidence, and severity_reason must all be null, and trigger_evidence must be empty. A NOT_APPLICABLE explanation must state why the criterion's triggering context is absent.
+For FAIL, category, severity, turn_index, evidence, and severity_reason must all be non-null. For a failed REQUIRED criterion, trigger_evidence must include at least one exact earlier customer turn establishing the request or state that required the missing behavior.
 Never invent category names and never repair or paraphrase evidence."""
 
 

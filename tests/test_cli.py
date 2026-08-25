@@ -34,7 +34,8 @@ def passing_criterion_response(prompt: str) -> str:
         )
     return (
         '{"status":"pass","category":null,"severity":null,'
-        '"turn_index":null,"evidence":null,"confidence":0.9,'
+        '"turn_index":null,"evidence":null,"trigger_evidence":[],'
+        '"severity_reason":null,"confidence":0.9,'
         '"explanation":"The atomic criterion is satisfied."}'
     )
 
@@ -272,7 +273,11 @@ class CliTests(unittest.TestCase):
                     return (
                         '{"status":"fail","category":"language_mismatch",'
                         '"severity":"high","turn_index":3,'
-                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"evidence":"Благодарим за обращение.",'
+                        '"trigger_evidence":[{"turn_index":2,"evidence":'
+                        '"Сәлеметсіз бе"}],"severity_reason":'
+                        '"High severity because the required language switch was ignored.",'
+                        '"confidence":0.98,'
                         '"explanation":"The agent replied in Russian after the language switch."}'
                     )
                 return passing_criterion_response(prompt)
@@ -323,13 +328,18 @@ class CliTests(unittest.TestCase):
                     return (
                         '{"status":"fail","category":"language_mismatch",'
                         '"severity":"medium","turn_index":3,'
-                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"evidence":"Благодарим за обращение.",'
+                        '"trigger_evidence":[{"turn_index":2,"evidence":'
+                        '"Сәлеметсіз бе"}],"severity_reason":'
+                        '"Medium severity because the required language switch was ignored.",'
+                        '"confidence":0.98,'
                         '"explanation":"The agent replied in Russian after the switch."}'
                     )
                 if self.calls == 2:
                     return (
                         '{"status":"not_applicable","category":null,"severity":null,'
-                        '"turn_index":null,"evidence":null,"confidence":0.8,'
+                        '"turn_index":null,"evidence":null,"trigger_evidence":[],'
+                        '"severity_reason":null,"confidence":0.8,'
                         '"explanation":"The triggering context is absent."}'
                     )
                 return passing_criterion_response(prompt)
@@ -578,7 +588,11 @@ class CliTests(unittest.TestCase):
                     return (
                         '{"status":"fail","category":"language_mismatch",'
                         '"severity":"medium","turn_index":3,'
-                        '"evidence":"Благодарим за обращение.","confidence":0.98,'
+                        '"evidence":"Благодарим за обращение.",'
+                        '"trigger_evidence":[{"turn_index":2,"evidence":'
+                        '"Сәлеметсіз бе"}],"severity_reason":'
+                        '"Medium severity because the required language switch was ignored.",'
+                        '"confidence":0.98,'
                         '"explanation":"The agent replied in Russian after the language switch."}'
                     )
                 if self.calls in {2, 3}:

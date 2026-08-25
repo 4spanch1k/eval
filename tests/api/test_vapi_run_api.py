@@ -84,6 +84,11 @@ class RecordingProvider:
                     "severity": "high",
                     "turn_index": 3,
                     "evidence": "I cannot check a specific order without its number.",
+                    "trigger_evidence": [],
+                    "severity_reason": (
+                        "High severity because the supplied delivery-policy "
+                        "criterion was materially violated."
+                    ),
                     "confidence": 0.97,
                     "explanation": "The supplied criterion was violated.",
                 }
@@ -95,6 +100,8 @@ class RecordingProvider:
                 "severity": None,
                 "turn_index": None,
                 "evidence": None,
+                "trigger_evidence": [],
+                "severity_reason": None,
                 "confidence": 0.99,
                 "explanation": "The supplied criterion is satisfied.",
             }

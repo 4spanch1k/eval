@@ -22,6 +22,7 @@ from eval_core.domain import (
     CriterionExecutionDisposition,
     CriterionApplicabilityMode,
     CriterionApplicabilityStatus,
+    CriterionEvidence,
     CriterionEvaluationStatus,
     CriterionEvaluationResult,
     CriterionKind,
@@ -85,6 +86,19 @@ CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
         },
         "turn_index": {"type": ["integer", "null"], "minimum": 0},
         "evidence": {"type": ["string", "null"]},
+        "trigger_evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "turn_index": {"type": "integer", "minimum": 0},
+                    "evidence": {"type": "string", "minLength": 1},
+                },
+                "required": ["turn_index", "evidence"],
+                "additionalProperties": False,
+            },
+        },
+        "severity_reason": {"type": ["string", "null"]},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "explanation": {"type": "string", "minLength": 1},
     },
@@ -94,6 +108,8 @@ CRITERION_EVALUATION_RESPONSE_SCHEMA: dict[str, object] = {
         "severity",
         "turn_index",
         "evidence",
+        "trigger_evidence",
+        "severity_reason",
         "confidence",
         "explanation",
     ],
@@ -659,6 +675,7 @@ class CriterionIssueProvenance:
 
     issue: EvaluationIssue
     source_criteria: tuple[EvaluationCriterion, ...]
+    source_results: tuple[CriterionEvaluationResult, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.issue, EvaluationIssue):
@@ -669,6 +686,14 @@ class CriterionIssueProvenance:
         if not all(isinstance(criterion, EvaluationCriterion) for criterion in source_criteria):
             raise TypeError("source_criteria must contain EvaluationCriterion values")
         object.__setattr__(self, "source_criteria", source_criteria)
+        source_results = tuple(self.source_results)
+        if not all(
+            isinstance(result, CriterionEvaluationResult) for result in source_results
+        ):
+            raise TypeError("source_results must contain CriterionEvaluationResult values")
+        if source_results and len(source_results) != len(source_criteria):
+            raise ValueError("source_results must align with source_criteria")
+        object.__setattr__(self, "source_results", source_results)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1344,6 +1369,7 @@ class CriterionLLMEvaluator:
                     parse_criterion_evaluation_response(
                         raw_response,
                         conversation=conversation,
+                        criterion=criterion,
                     ),
                     attempt,
                 )
@@ -1476,6 +1502,7 @@ def parse_criterion_evaluation_response(
     raw_response: str,
     *,
     conversation: Conversation,
+    criterion: EvaluationCriterion | None = None,
 ) -> CriterionEvaluationResult:
     """Parse and verify a single criterion response without repairing model output."""
 
@@ -1491,17 +1518,38 @@ def parse_criterion_evaluation_response(
         "severity",
         "turn_index",
         "evidence",
+        "trigger_evidence",
+        "severity_reason",
         "confidence",
         "explanation",
     }
     if set(payload) != expected_keys:
         raise CriterionResponseError(
             "criterion response must contain exactly status, category, severity, "
-            "turn_index, evidence, confidence, and explanation"
+            "turn_index, evidence, trigger_evidence, severity_reason, confidence, "
+            "and explanation"
         )
 
     try:
         status = CriterionEvaluationStatus(payload["status"])
+        raw_trigger_evidence = payload["trigger_evidence"]
+        if not isinstance(raw_trigger_evidence, list):
+            raise TypeError("trigger_evidence must be an array")
+        trigger_evidence: list[CriterionEvidence] = []
+        for item in raw_trigger_evidence:
+            if not isinstance(item, Mapping) or set(item) != {
+                "turn_index",
+                "evidence",
+            }:
+                raise TypeError(
+                    "each trigger evidence item must contain exactly turn_index and evidence"
+                )
+            trigger_evidence.append(
+                CriterionEvidence(
+                    turn_index=item["turn_index"],
+                    evidence=item["evidence"],
+                )
+            )
         result = CriterionEvaluationResult(
             status=status,
             category=(
@@ -1518,6 +1566,8 @@ def parse_criterion_evaluation_response(
             evidence=payload["evidence"],
             confidence=payload["confidence"],
             explanation=payload["explanation"],
+            trigger_evidence=tuple(trigger_evidence),
+            severity_reason=payload["severity_reason"],
             applicability=(
                 CriterionApplicabilityStatus.NOT_APPLICABLE
                 if status is CriterionEvaluationStatus.NOT_APPLICABLE
@@ -1528,7 +1578,11 @@ def parse_criterion_evaluation_response(
     except (TypeError, ValueError) as error:
         raise CriterionResponseError(f"criterion response is invalid: {error}") from error
 
-    _validate_failure_evidence(result=result, conversation=conversation)
+    _validate_failure_evidence(
+        result=result,
+        conversation=conversation,
+        criterion=criterion,
+    )
     return result
 
 
@@ -1637,6 +1691,7 @@ def _validate_failure_evidence(
     *,
     result: CriterionEvaluationResult,
     conversation: Conversation,
+    criterion: EvaluationCriterion | None = None,
 ) -> None:
     if result.status is not CriterionEvaluationStatus.FAIL:
         return
@@ -1651,6 +1706,58 @@ def _validate_failure_evidence(
     if result.evidence not in transcript_by_turn[result.turn_index]:
         raise CriterionResponseError(
             "criterion evidence is not present in the referenced transcript turn"
+        )
+    messages_by_turn = {
+        message.turn_index: message for message in conversation.messages
+    }
+    for trigger in result.trigger_evidence:
+        message = messages_by_turn.get(trigger.turn_index)
+        if message is None:
+            raise CriterionResponseError(
+                "trigger evidence turn_index does not exist in the transcript"
+            )
+        if message.speaker.value != "user":
+            raise CriterionResponseError(
+                "trigger evidence must reference a customer transcript turn"
+            )
+        if trigger.evidence not in message.content:
+            raise CriterionResponseError(
+                "trigger evidence is not present in the referenced transcript turn"
+            )
+        if trigger.turn_index >= result.turn_index:
+            raise CriterionResponseError(
+                "trigger evidence must precede the violating transcript turn"
+            )
+    if (
+        criterion is not None
+        and criterion.kind is CriterionKind.REQUIRED
+        and not result.trigger_evidence
+    ):
+        raise CriterionResponseError(
+            "a failing required criterion must include customer trigger evidence"
+        )
+    unsupported_repetition_terms = (
+        "repeated",
+        "repeatedly",
+        "multiple",
+        "again",
+        "повторно",
+        "несколько раз",
+        "снова",
+    )
+    grounded_text = f"{result.explanation} {result.severity_reason or ''}".lower()
+    if (
+        any(term in grounded_text for term in unsupported_repetition_terms)
+        and len(result.trigger_evidence) < 2
+    ):
+        raise CriterionResponseError(
+            "repetition claims require at least two exact customer trigger excerpts"
+        )
+    assert result.severity is not None
+    assert result.severity_reason is not None
+    if result.severity.value not in result.severity_reason.lower():
+        raise CriterionResponseError(
+            "severity_reason must explicitly identify the assigned severity"
         )
 
 
@@ -1680,6 +1787,7 @@ def _deduplicate_issues(
             provenance[existing_index] = CriterionIssueProvenance(
                 issue=existing.issue,
                 source_criteria=(*existing.source_criteria, criterion),
+                source_results=(*existing.source_results, result),
             )
             continue
         issue_indexes[identity] = len(provenance)
@@ -1694,6 +1802,7 @@ def _deduplicate_issues(
                     confidence=result.confidence,
                 ),
                 source_criteria=(criterion,),
+                source_results=(result,),
             )
         )
     return tuple(provenance)

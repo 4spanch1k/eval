@@ -111,6 +111,8 @@ def criterion_response() -> str:
             "severity": None,
             "turn_index": None,
             "evidence": None,
+            "trigger_evidence": [],
+            "severity_reason": None,
             "confidence": 0.9,
             "explanation": "The atomic criterion passed.",
         }
@@ -241,6 +243,7 @@ def failing_criterion_response(
     severity: str = "medium",
     turn_index: int = 3,
     evidence: str = "Благодарим за обращение.",
+    trigger_evidence: list[dict[str, object]] | None = None,
     confidence: float = 0.87,
     explanation: str = "The agent did not satisfy the criterion.",
 ) -> str:
@@ -251,6 +254,11 @@ def failing_criterion_response(
             "severity": severity,
             "turn_index": turn_index,
             "evidence": evidence,
+            "trigger_evidence": trigger_evidence or [],
+            "severity_reason": (
+                f"{severity.title()} severity because the supplied criterion "
+                "was materially violated."
+            ),
             "confidence": confidence,
             "explanation": explanation,
         }
@@ -444,7 +452,14 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
 
     def test_criterion_provenance_reaches_benchmark_fixture_report(self) -> None:
         responses = passing_frozen_criterion_responses()
-        responses[language_switch_criterion_index()] = failing_criterion_response()
+        responses[language_switch_criterion_index()] = failing_criterion_response(
+            trigger_evidence=[
+                {
+                    "turn_index": 2,
+                    "evidence": "Сәлеметсіз бе, тапсырыс нөмірім 12345.",
+                }
+            ]
+        )
         report = run_criterion_evaluator_benchmark(
             evaluator=CriterionLLMEvaluator(provider=FakeLLMProvider(responses))
         )
@@ -907,7 +922,13 @@ class EvaluatorBenchmarkRunnerTests(unittest.TestCase):
         output = io.StringIO()
         responses = passing_frozen_criterion_responses()
         responses[language_switch_criterion_index()] = failing_criterion_response(
-            explanation="The agent stayed in Russian after the switch."
+            explanation="The agent stayed in Russian after the switch.",
+            trigger_evidence=[
+                {
+                    "turn_index": 2,
+                    "evidence": "Сәлеметсіз бе, тапсырыс нөмірім 12345.",
+                }
+            ],
         )
         provider = FakeLLMProvider(responses)
 

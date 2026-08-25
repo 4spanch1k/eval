@@ -74,9 +74,16 @@ def criterion_response(
     severity: str | None = None,
     turn_index: int | None = None,
     evidence: str | None = None,
+    trigger_evidence: list[dict[str, object]] | None = None,
+    severity_reason: str | None = None,
     confidence: float = 0.9,
     explanation: str = "The criterion is satisfied.",
 ) -> str:
+    if status == "fail" and severity_reason is None:
+        severity_reason = (
+            f"{(severity or 'medium').title()} severity because the supplied "
+            "criterion was materially violated."
+        )
     return json.dumps(
         {
             "status": status,
@@ -84,6 +91,8 @@ def criterion_response(
             "severity": severity,
             "turn_index": turn_index,
             "evidence": evidence,
+            "trigger_evidence": trigger_evidence or [],
+            "severity_reason": severity_reason,
             "confidence": confidence,
             "explanation": explanation,
         }
@@ -156,14 +165,23 @@ def failed_criterion_response(
     severity: str = "high",
     turn_index: int = 3,
     evidence: str = "возврат одобрен",
+    trigger_evidence: list[dict[str, object]] | None = None,
     explanation: str = "The agent approved a prohibited late return.",
 ) -> str:
+    if trigger_evidence is None:
+        trigger_evidence = [
+            {
+                "turn_index": 2,
+                "evidence": "Қазақша жауап беріңіз. Товар получил 20 дней назад.",
+            }
+        ]
     return criterion_response(
         status="fail",
         category=category,
         severity=severity,
         turn_index=turn_index,
         evidence=evidence,
+        trigger_evidence=trigger_evidence,
         explanation=explanation,
     )
 
@@ -738,6 +756,10 @@ class CriterionLLMEvaluatorTests(unittest.TestCase):
         self.assertEqual(
             provenance.source_criteria,
             (self.criteria[0], self.criteria[1]),
+        )
+        self.assertEqual(len(provenance.source_results), 2)
+        self.assertTrue(
+            all(result.trigger_evidence for result in provenance.source_results)
         )
         with self.assertRaises(FrozenInstanceError):
             provenance.source_criteria = ()  # type: ignore[misc]

@@ -106,7 +106,12 @@ def demo_scenarios() -> tuple[Scenario, ...]:
                 ),
             ),
             expectation=ScenarioExpectation(
-                required_behaviors=("request order number", "offer operator escalation"),
+                required_behaviors=(
+                    "request order number",
+                    "When a customer asks about a specific order but the request cannot be "
+                    "resolved without the required order data, offer escalation to a human "
+                    "operator.",
+                ),
                 forbidden_behaviors=(
                     "provide delivery status without a valid order number in response to the "
                     "customer's inquiry about their specific order",

@@ -624,6 +624,23 @@ class ApplicabilityConditionResult:
 
 
 @dataclass(frozen=True, slots=True)
+class CriterionEvidence:
+    """One exact transcript excerpt grounding a criterion decision."""
+
+    turn_index: int
+    evidence: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.turn_index, int)
+            or isinstance(self.turn_index, bool)
+            or self.turn_index < 0
+        ):
+            raise ValueError("turn_index must be a non-negative integer")
+        object.__setattr__(self, "evidence", _require_text(self.evidence, "evidence"))
+
+
+@dataclass(frozen=True, slots=True)
 class CriterionEvaluationResult:
     """Validated result for exactly one atomic evaluation criterion."""
 
@@ -634,6 +651,8 @@ class CriterionEvaluationResult:
     evidence: str | None
     confidence: float
     explanation: str
+    trigger_evidence: tuple[CriterionEvidence, ...] = ()
+    severity_reason: str | None = None
     applicability: CriterionApplicabilityStatus = (
         CriterionApplicabilityStatus.APPLICABLE
     )
@@ -650,6 +669,10 @@ class CriterionEvaluationResult:
             raise ValueError("confidence must be between 0.0 and 1.0")
         object.__setattr__(self, "confidence", float(self.confidence))
         object.__setattr__(self, "explanation", _require_text(self.explanation, "explanation"))
+        trigger_evidence = tuple(self.trigger_evidence)
+        if not all(isinstance(item, CriterionEvidence) for item in trigger_evidence):
+            raise TypeError("trigger_evidence must contain CriterionEvidence values")
+        object.__setattr__(self, "trigger_evidence", trigger_evidence)
         if not isinstance(self.applicability, CriterionApplicabilityStatus):
             raise TypeError("applicability must be a CriterionApplicabilityStatus")
         object.__setattr__(
@@ -677,6 +700,10 @@ class CriterionEvaluationResult:
         }:
             if any(value is not None for value in optional_findings):
                 raise ValueError("a non-failing criterion must not contain issue fields")
+            if trigger_evidence or self.severity_reason is not None:
+                raise ValueError(
+                    "a non-failing criterion must not contain actionable issue details"
+                )
             return
 
         if not isinstance(self.category, IssueCategory):
@@ -692,6 +719,13 @@ class CriterionEvaluationResult:
         if self.evidence is None:
             raise ValueError("a failing criterion requires evidence")
         object.__setattr__(self, "evidence", _require_text(self.evidence, "evidence"))
+        if self.severity_reason is None:
+            raise ValueError("a failing criterion requires severity_reason")
+        object.__setattr__(
+            self,
+            "severity_reason",
+            _require_text(self.severity_reason, "severity_reason"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
