@@ -1,0 +1,60 @@
+"""Shared application orchestration for normalized external conversations."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from eval_api.models import RunDetailResponse, RunStatus, RunSummaryResponse
+from eval_api.services.projection import (
+    RunEvaluationUnavailableError,
+    project_conversation,
+)
+from eval_core.criterion_evaluator import CriterionLLMEvaluator
+from eval_core.domain import AgentSpecification, Conversation, EvaluationStatus, Scenario
+from eval_core.interfaces import LLMProvider
+from eval_ingestion import ExternalConversation
+
+
+ConversationBuilder = Callable[..., Conversation]
+
+
+def evaluate_external_conversation(
+    *,
+    external: ExternalConversation,
+    scenario: Scenario,
+    specification: AgentSpecification,
+    internal_agent_id: str,
+    provider: LLMProvider,
+    conversation_builder: ConversationBuilder,
+    unavailable_message: str,
+) -> RunDetailResponse:
+    """Evaluate normalized public conversation data and project the shared DTO."""
+
+    conversation = conversation_builder(
+        external,
+        scenario_id=scenario.id,
+        internal_agent_id=internal_agent_id,
+    )
+    run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+        scenario=scenario,
+        specification=specification,
+        conversation=conversation,
+    )
+    if run.evaluation_result is None:
+        raise RunEvaluationUnavailableError(unavailable_message)
+
+    projected = project_conversation(
+        run=run,
+        conversation=conversation,
+        scenario_name=scenario.name,
+    )
+    passed = int(projected.verdict is EvaluationStatus.PASS)
+    failed = int(projected.verdict is EvaluationStatus.FAIL)
+    return RunDetailResponse(
+        id=f"run:{conversation.id}",
+        status=RunStatus.COMPLETED if run.complete else RunStatus.INCOMPLETE,
+        started_at=external.started_at,
+        completed_at=external.ended_at,
+        summary=RunSummaryResponse(total=1, passed=passed, failed=failed),
+        conversations=(projected,),
+    )

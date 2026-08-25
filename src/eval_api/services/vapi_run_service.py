@@ -6,14 +6,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from eval_api.clients import VapiCallClient, VapiConfigurationError
-from eval_api.models import RunDetailResponse, RunStatus, RunSummaryResponse
-from eval_api.services.projection import (
-    RunEvaluationUnavailableError,
-    project_conversation,
-)
-from eval_core.criterion_evaluator import CriterionLLMEvaluator
+from eval_api.models import RunDetailResponse
+from eval_api.services.external_run_evaluation import evaluate_external_conversation
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
-from eval_core.domain import AgentSpecification, EvaluationStatus, Scenario
+from eval_core.domain import AgentSpecification, Scenario
 from eval_core.interfaces import LLMProvider
 from eval_ingestion import ConversationIngestionAdapter, to_eval_conversation
 from eval_ingestion.errors import InvalidProviderPayloadError
@@ -67,38 +63,19 @@ class VapiRunService:
             raise InvalidProviderPayloadError("Vapi payload must be an object")
 
         external = self.adapter.normalize(payload)
-        conversation = to_eval_conversation(
-            external,
-            scenario_id=self.context.scenario.id,
-            internal_agent_id=self.context.internal_agent_id,
-        )
         provider = self.provider
         if provider is None:
             if self.provider_factory is None:
                 raise RuntimeError("Vapi evaluation provider is not configured")
             provider = self.provider_factory()
-        run = CriterionLLMEvaluator(provider=provider).evaluate_run(
+        return evaluate_external_conversation(
+            external=external,
             scenario=self.context.scenario,
             specification=self.context.specification,
-            conversation=conversation,
-        )
-        if run.evaluation_result is None:
-            raise RunEvaluationUnavailableError(
+            internal_agent_id=self.context.internal_agent_id,
+            provider=provider,
+            conversation_builder=to_eval_conversation,
+            unavailable_message=(
                 "The Vapi run is inconclusive because one or more criteria failed technically."
-            )
-
-        projected = project_conversation(
-            run=run,
-            conversation=conversation,
-            scenario_name=self.context.scenario.name,
-        )
-        passed = int(projected.verdict is EvaluationStatus.PASS)
-        failed = int(projected.verdict is EvaluationStatus.FAIL)
-        return RunDetailResponse(
-            id=f"run:{conversation.id}",
-            status=RunStatus.COMPLETED if run.complete else RunStatus.INCOMPLETE,
-            started_at=external.started_at,
-            completed_at=external.ended_at,
-            summary=RunSummaryResponse(total=1, passed=passed, failed=failed),
-            conversations=(projected,),
+            ),
         )
