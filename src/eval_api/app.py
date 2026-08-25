@@ -122,17 +122,28 @@ def _resolve_callo_payload(
     query_payload: dict[str, object],
     form_payload: dict[str, object],
 ) -> dict[str, object]:
-    if query_payload and form_payload:
-        raise HTTPException(
-            status_code=400,
-            detail="The Callo postback cannot mix query and form fields.",
-        )
-
-    payload = query_payload or form_payload
-    if any(field_name not in payload for field_name in CALLO_REQUIRED_FIELDS):
-        raise HTTPException(
-            status_code=400,
-            detail="The Callo postback is missing a required field.",
+    payload: dict[str, object] = {}
+    for field_name in CALLO_REQUIRED_FIELDS:
+        query_has_field = field_name in query_payload
+        form_has_field = field_name in form_payload
+        if not query_has_field and not form_has_field:
+            raise HTTPException(
+                status_code=400,
+                detail="The Callo postback is missing a required field.",
+            )
+        if (
+            query_has_field
+            and form_has_field
+            and query_payload[field_name] != form_payload[field_name]
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="The Callo postback contains conflicting required fields.",
+            )
+        payload[field_name] = (
+            query_payload[field_name]
+            if query_has_field
+            else form_payload[field_name]
         )
     return payload
 

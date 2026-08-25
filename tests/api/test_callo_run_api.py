@@ -166,18 +166,112 @@ class CalloRunApiTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(service.payloads, [])
 
-    def test_query_and_form_required_fields_cannot_be_mixed(self) -> None:
+    def test_verified_mixed_postback_shape_is_accepted(self) -> None:
+        service = RecordingCalloService()
+        fixture = load_fixture()
+        call_id = fixture["ct_call_id"]
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={"ct_call_id": call_id},
+            data={
+                "ct_call_id": call_id,
+                "ct_transcribing": fixture["ct_transcribing"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(service.payloads, [fixture])
+
+    def test_identical_call_id_in_query_and_form_is_accepted(self) -> None:
+        service = RecordingCalloService()
+        fixture = load_fixture()
+        call_id = fixture["ct_call_id"]
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={
+                "ct_call_id": call_id,
+                "ct_transcribing": fixture["ct_transcribing"],
+            },
+            data={"ct_call_id": call_id},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(service.payloads, [fixture])
+
+    def test_conflicting_call_id_between_query_and_form_returns_400(self) -> None:
         service = RecordingCalloService()
         fixture = load_fixture()
 
         response = TestClient(create_app(callo_run_service=service)).post(
             "/api/runs/callo/demo",
             params={"ct_call_id": "query-call"},
-            data={"ct_transcribing": fixture["ct_transcribing"]},
+            data={
+                "ct_call_id": "form-call",
+                "ct_transcribing": fixture["ct_transcribing"],
+            },
         )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(service.payloads, [])
+
+    def test_identical_transcription_in_query_and_form_is_accepted(self) -> None:
+        service = RecordingCalloService()
+        fixture = load_fixture()
+        transcription = fixture["ct_transcribing"]
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={
+                "ct_call_id": fixture["ct_call_id"],
+                "ct_transcribing": transcription,
+            },
+            data={"ct_transcribing": transcription},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(service.payloads, [fixture])
+
+    def test_conflicting_transcription_between_sources_returns_400(self) -> None:
+        service = RecordingCalloService()
+        fixture = load_fixture()
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={
+                "ct_call_id": fixture["ct_call_id"],
+                "ct_transcribing": fixture["ct_transcribing"],
+            },
+            data={"ct_transcribing": "[]"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(service.payloads, [])
+
+    def test_required_fields_can_be_split_between_query_and_form(self) -> None:
+        fixture = load_fixture()
+        cases = (
+            (
+                {"ct_call_id": fixture["ct_call_id"]},
+                {"ct_transcribing": fixture["ct_transcribing"]},
+            ),
+            (
+                {"ct_transcribing": fixture["ct_transcribing"]},
+                {"ct_call_id": fixture["ct_call_id"]},
+            ),
+        )
+
+        for params, data in cases:
+            service = RecordingCalloService()
+            with self.subTest(params=params, data=data):
+                response = TestClient(create_app(callo_run_service=service)).post(
+                    "/api/runs/callo/demo",
+                    params=params,
+                    data=data,
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(service.payloads, [fixture])
 
     def test_query_missing_required_field_returns_safe_400(self) -> None:
         fixture = load_fixture()
