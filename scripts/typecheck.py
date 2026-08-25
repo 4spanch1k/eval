@@ -17,6 +17,8 @@ from eval_core.interfaces.agent import AgentAdapter
 from eval_core.interfaces.evaluator import Evaluator
 from eval_core.interfaces.llm import LLMProvider
 from eval_core.interfaces.tester import SyntheticTester
+from eval_ingestion.interfaces import ConversationIngestionAdapter
+from eval_ingestion.models import ExternalConversation, ExternalTurn
 
 
 DOMAIN_MODELS = (
@@ -47,8 +49,16 @@ DOMAIN_MODELS = (
     models.TestSuite,
     models.TesterContext,
     models.TesterResponse,
+    ExternalConversation,
+    ExternalTurn,
 )
-PORTS = (AgentAdapter, SyntheticTester, Evaluator, LLMProvider)
+PORTS = (
+    AgentAdapter,
+    SyntheticTester,
+    Evaluator,
+    LLMProvider,
+    ConversationIngestionAdapter,
+)
 
 
 def check_method_annotations(protocol: type[object]) -> list[str]:

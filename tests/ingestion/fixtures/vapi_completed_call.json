@@ -1,0 +1,53 @@
+{
+  "id": "vapi-call-sanitized-001",
+  "status": "ended",
+  "assistantId": "vapi-assistant-demo",
+  "startedAt": "2026-08-25T10:00:00Z",
+  "createdAt": "2026-08-25T09:59:55Z",
+  "endedAt": "2026-08-25T10:00:30Z",
+  "endedReason": "customer-ended-call",
+  "messages": [
+    {
+      "role": "system",
+      "message": "Sanitized technical instruction",
+      "secondsFromStart": 0,
+      "duration": 0
+    },
+    {
+      "role": "user",
+      "message": "Where is my order?",
+      "secondsFromStart": 1.5,
+      "duration": 900
+    },
+    {
+      "role": "assistant",
+      "message": "Please provide your order number.",
+      "secondsFromStart": 3.0,
+      "duration": 1400
+    },
+    {
+      "role": "user",
+      "message": "I do not have it with me.",
+      "secondsFromStart": 5.0,
+      "duration": 1100
+    },
+    {
+      "role": "bot",
+      "message": "I cannot check a specific order without its number.",
+      "secondsFromStart": 7.0,
+      "duration": 1800
+    },
+    {
+      "role": "user",
+      "message": "Then connect me to an operator.",
+      "secondsFromStart": 10.0,
+      "duration": 1200
+    },
+    {
+      "role": "assistant",
+      "message": "I will transfer the conversation.",
+      "secondsFromStart": 12.0,
+      "duration": 1300
+    }
+  ]
+}

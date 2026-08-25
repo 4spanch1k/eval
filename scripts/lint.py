@@ -40,11 +40,15 @@ def main() -> int:
             relative = path.relative_to(ROOT)
             is_api_code = relative.parts[:2] == ("src", "eval_api")
             is_api_test = relative.parts[:2] == ("tests", "api")
+            is_core_code = relative.parts[:2] == ("src", "eval_core")
+            imported = imported_roots(tree)
             forbidden = (
                 set()
                 if is_api_code or is_api_test
-                else imported_roots(tree) & CORE_FORBIDDEN_IMPORTS
+                else imported & CORE_FORBIDDEN_IMPORTS
             )
+            if is_core_code and "eval_ingestion" in imported:
+                forbidden.add("eval_ingestion")
             if forbidden:
                 names = ", ".join(sorted(forbidden))
                 errors.append(f"{path.relative_to(ROOT)} imports forbidden runtime dependency: {names}")
