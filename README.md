@@ -43,6 +43,7 @@ GET http://localhost:8000/health
 GET http://localhost:8000/api/runs/demo
 POST http://localhost:8000/api/runs/vapi/demo
 POST http://localhost:8000/api/runs/vapi/{call_id}/demo
+POST http://localhost:8000/api/runs/callo/demo
 ```
 
 `/api/runs/demo` evaluates one frozen public transcript through `eval_core`. Set `DEEPSEEK_API_KEY` before calling it; automated tests replace the provider and never access the network.
@@ -67,6 +68,22 @@ curl -X POST \
 ```
 
 This endpoint fetches an existing call; it does not create calls, poll Vapi, or select production evaluation context. Evaluation still uses the predefined demo scenario and agent specification.
+
+The Callo endpoint accepts an already completed successful-call postback using
+the verified `application/x-www-form-urlencoded` fields and evaluates it with
+the predefined development scenario and agent specification:
+
+```bash
+curl -X POST \
+  http://127.0.0.1:8000/api/runs/callo/demo \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode 'ct_call_id=260825000000001' \
+  --data-urlencode 'ct_transcribing=[{"channel":0,"start_time":0,"end_time":1.5,"normal_text":"Здравствуйте"},{"channel":1,"start_time":1.7,"end_time":3.2,"normal_text":"Где мой заказ?"}]'
+```
+
+This is a development-only endpoint. Webhook authentication/signature
+verification is not implemented, so it must not be exposed publicly as
+production infrastructure.
 
 ## Web development
 

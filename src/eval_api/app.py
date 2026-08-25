@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import Body, FastAPI, HTTPException
+from urllib.parse import parse_qs
+
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from eval_api.clients import (
@@ -17,7 +19,8 @@ from eval_api.clients import (
     VapiUpstreamError,
 )
 from eval_api.models import HealthResponse, RunDetailResponse
-from eval_api.services import RunService, VapiRunService
+from eval_api.services import CalloRunService, RunService, VapiRunService
+from eval_api.services.callo_run_service import CalloRunEvaluationError
 from eval_core.providers import DeepSeekProvider
 from eval_ingestion.errors import IngestionError
 
@@ -26,11 +29,87 @@ LOCAL_WEB_ORIGINS = (
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 )
+CALLO_FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
+CALLO_POSTBACK_MAX_BYTES = 1024 * 1024
+CALLO_REQUIRED_FIELDS = ("ct_call_id", "ct_transcribing")
+
+
+def _request_media_type(request: Request) -> str:
+    return request.headers.get("content-type", "").partition(";")[0].strip().lower()
+
+
+def _validate_content_length(request: Request) -> None:
+    raw_length = request.headers.get("content-length")
+    if raw_length is None:
+        return
+    try:
+        content_length = int(raw_length)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="The Callo postback Content-Length is invalid.",
+        ) from None
+    if content_length < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="The Callo postback Content-Length is invalid.",
+        )
+    if content_length > CALLO_POSTBACK_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="The Callo postback is too large.",
+        )
+
+
+async def _read_bounded_callo_body(request: Request) -> bytes:
+    _validate_content_length(request)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > CALLO_POSTBACK_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="The Callo postback is too large.",
+            )
+        body.extend(chunk)
+    return bytes(body)
+
+
+def _decode_callo_form(body: bytes) -> dict[str, object]:
+    try:
+        encoded_form = body.decode("utf-8", errors="strict")
+        parsed = parse_qs(
+            encoded_form,
+            keep_blank_values=True,
+            max_num_fields=100,
+            separator="&",
+        )
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="The Callo form postback is malformed.",
+        ) from None
+
+    minimal_payload: dict[str, object] = {}
+    for field_name in CALLO_REQUIRED_FIELDS:
+        values = parsed.get(field_name)
+        if values is None:
+            raise HTTPException(
+                status_code=400,
+                detail="The Callo form postback is missing a required field.",
+            )
+        if len(values) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="The Callo form postback contains duplicate required fields.",
+            )
+        minimal_payload[field_name] = values[0]
+    return minimal_payload
 
 
 def create_app(
     run_service: RunService | None = None,
     vapi_run_service: VapiRunService | None = None,
+    callo_run_service: CalloRunService | None = None,
 ) -> FastAPI:
     application = FastAPI(title="Eval API", version="0.1.0")
     application.add_middleware(
@@ -126,6 +205,40 @@ def create_app(
             raise HTTPException(
                 status_code=500,
                 detail="The fetched Vapi call could not be evaluated.",
+            ) from None
+
+    @application.post(
+        "/api/runs/callo/demo",
+        response_model=RunDetailResponse,
+    )
+    async def callo_demo_postback(request: Request) -> RunDetailResponse:
+        """Development-only Callo postback; authentication is not implemented."""
+
+        if _request_media_type(request) != CALLO_FORM_CONTENT_TYPE:
+            raise HTTPException(
+                status_code=415,
+                detail="The Callo endpoint requires application/x-www-form-urlencoded.",
+            )
+        payload = _decode_callo_form(await _read_bounded_callo_body(request))
+        try:
+            service = callo_run_service or CalloRunService(
+                provider_factory=DeepSeekProvider.from_environment
+            )
+            return service.evaluate_postback(payload)
+        except IngestionError:
+            raise HTTPException(
+                status_code=400,
+                detail="The Callo postback is invalid or unsupported.",
+            ) from None
+        except CalloRunEvaluationError:
+            raise HTTPException(
+                status_code=500,
+                detail="The Callo postback could not be evaluated.",
+            ) from None
+        except Exception:
+            raise HTTPException(
+                status_code=500,
+                detail="The Callo postback could not be evaluated.",
             ) from None
 
     return application
