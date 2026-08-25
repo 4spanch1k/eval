@@ -42,6 +42,7 @@ The first development endpoints are:
 GET http://localhost:8000/health
 GET http://localhost:8000/api/runs/demo
 POST http://localhost:8000/api/runs/vapi/demo
+POST http://localhost:8000/api/runs/vapi/{call_id}/demo
 ```
 
 `/api/runs/demo` evaluates one frozen public transcript through `eval_core`. Set `DEEPSEEK_API_KEY` before calling it; automated tests replace the provider and never access the network.
@@ -56,6 +57,16 @@ curl -X POST \
 ```
 
 Conversation IDs use `external:vapi:{external_id}` and run IDs use `run:external:vapi:{external_id}`. Provider agent IDs do not replace Eval's application-owned internal agent ID.
+
+To fetch and evaluate one already existing Vapi call by ID, configure the private server-side key and call the development endpoint:
+
+```bash
+export VAPI_API_KEY=...
+curl -X POST \
+  http://127.0.0.1:8000/api/runs/vapi/<CALL_ID>/demo
+```
+
+This endpoint fetches an existing call; it does not create calls, poll Vapi, or select production evaluation context. Evaluation still uses the predefined demo scenario and agent specification.
 
 ## Web development
 

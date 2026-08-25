@@ -5,6 +5,17 @@ from __future__ import annotations
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from eval_api.clients import (
+    VapiAuthenticationError,
+    VapiCallNotFoundError,
+    VapiConfigurationError,
+    VapiConnectivityError,
+    VapiHttpCallClient,
+    VapiInvalidCallIdError,
+    VapiRateLimitError,
+    VapiResponseError,
+    VapiUpstreamError,
+)
 from eval_api.models import HealthResponse, RunDetailResponse
 from eval_api.services import RunService, VapiRunService
 from eval_core.providers import DeepSeekProvider
@@ -63,6 +74,58 @@ def create_app(
             raise HTTPException(
                 status_code=500,
                 detail="The Vapi completed call could not be evaluated.",
+            ) from None
+
+    @application.post(
+        "/api/runs/vapi/{call_id}/demo",
+        response_model=RunDetailResponse,
+    )
+    def fetched_vapi_demo_run(call_id: str) -> RunDetailResponse:
+        try:
+            service = vapi_run_service or VapiRunService(
+                provider_factory=DeepSeekProvider.from_environment,
+                call_client=VapiHttpCallClient.from_environment(),
+            )
+            return service.evaluate_call_id(call_id)
+        except VapiInvalidCallIdError:
+            raise HTTPException(
+                status_code=400,
+                detail="The Vapi call ID is invalid.",
+            ) from None
+        except VapiCallNotFoundError:
+            raise HTTPException(
+                status_code=404,
+                detail="The requested Vapi call was not found.",
+            ) from None
+        except VapiConfigurationError:
+            raise HTTPException(
+                status_code=503,
+                detail="The Vapi integration is not configured.",
+            ) from None
+        except VapiAuthenticationError:
+            raise HTTPException(
+                status_code=503,
+                detail="The Vapi integration is unavailable.",
+            ) from None
+        except (
+            VapiRateLimitError,
+            VapiUpstreamError,
+            VapiConnectivityError,
+            VapiResponseError,
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail="Vapi is temporarily unavailable.",
+            ) from None
+        except IngestionError:
+            raise HTTPException(
+                status_code=400,
+                detail="The fetched Vapi call is incomplete or unsupported.",
+            ) from None
+        except Exception:
+            raise HTTPException(
+                status_code=500,
+                detail="The fetched Vapi call could not be evaluated.",
             ) from None
 
     return application

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
+from eval_api.clients import VapiCallClient, VapiConfigurationError
 from eval_api.models import RunDetailResponse, RunStatus, RunSummaryResponse
 from eval_api.services.projection import (
     RunEvaluationUnavailableError,
@@ -46,12 +47,20 @@ class VapiRunService:
 
     provider: LLMProvider | None = None
     provider_factory: Callable[[], LLMProvider] | None = None
+    call_client: VapiCallClient | None = None
     adapter: ConversationIngestionAdapter = field(
         default_factory=VapiConversationAdapter
     )
     context: VapiDemoEvaluationContext = field(
         default_factory=vapi_demo_evaluation_context
     )
+
+    def evaluate_call_id(self, call_id: str) -> RunDetailResponse:
+        """Fetch one Vapi call, then reuse the completed-payload evaluation flow."""
+
+        if self.call_client is None:
+            raise VapiConfigurationError("Vapi call fetching is not configured")
+        return self.evaluate_completed_call(self.call_client.get_call(call_id))
 
     def evaluate_completed_call(self, payload: object) -> RunDetailResponse:
         if not isinstance(payload, Mapping):

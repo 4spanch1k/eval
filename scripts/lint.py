@@ -16,6 +16,12 @@ CORE_FORBIDDEN_IMPORTS = {
     "redis",
     "sqlalchemy",
 }
+INGESTION_FORBIDDEN_NETWORK_IMPORTS = {
+    "httpx",
+    "requests",
+    "socket",
+    "urllib",
+}
 
 
 def imported_roots(tree: ast.AST) -> set[str]:
@@ -54,6 +60,8 @@ def main() -> int:
                 forbidden.add("eval_api")
             if is_ingestion_code and "eval_api" in imported:
                 forbidden.add("eval_api")
+            if is_ingestion_code:
+                forbidden.update(imported & INGESTION_FORBIDDEN_NETWORK_IMPORTS)
             if forbidden:
                 names = ", ".join(sorted(forbidden))
                 errors.append(f"{path.relative_to(ROOT)} imports forbidden runtime dependency: {names}")

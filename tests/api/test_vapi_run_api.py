@@ -10,6 +10,16 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from eval_api.app import create_app
+from eval_api.clients import (
+    VapiAuthenticationError,
+    VapiCallNotFoundError,
+    VapiConfigurationError,
+    VapiConnectivityError,
+    VapiInvalidCallIdError,
+    VapiRateLimitError,
+    VapiResponseError,
+    VapiUpstreamError,
+)
 from eval_api.services import RunService, VapiRunService
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_ingestion.models import ExternalConversation
@@ -112,7 +122,182 @@ class RecordingAdapter:
         return self.delegate.normalize(payload)
 
 
+class StubCallClient:
+    def __init__(self, result: Mapping[str, object] | BaseException) -> None:
+        self.result = result
+        self.calls: list[str] = []
+
+    def get_call(self, call_id: str) -> Mapping[str, object]:
+        self.calls.append(call_id)
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
 class VapiRunApiTests(unittest.TestCase):
+    def test_fetched_call_reuses_adapter_bridge_evaluator_and_response_contract(self) -> None:
+        provider = RecordingProvider()
+        adapter = RecordingAdapter()
+        call_client = StubCallClient(load_fixture())
+        service = VapiRunService(
+            provider=provider,
+            call_client=call_client,
+            adapter=adapter,
+        )
+
+        from eval_api.services import vapi_run_service as service_module
+
+        with patch.object(
+            service_module,
+            "to_eval_conversation",
+            wraps=service_module.to_eval_conversation,
+        ) as bridge:
+            response = TestClient(create_app(vapi_run_service=service)).post(
+                "/api/runs/vapi/call-requested-by-user/demo"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(call_client.calls, ["call-requested-by-user"])
+        self.assertEqual(adapter.calls, 1)
+        bridge.assert_called_once()
+        self.assertEqual(
+            bridge.call_args.kwargs,
+            {
+                "scenario_id": "status_without_order_number",
+                "internal_agent_id": "demo-store-agent",
+            },
+        )
+        external = bridge.call_args.args[0]
+        self.assertEqual(external.provider_agent_id, "vapi-assistant-demo")
+        self.assertNotEqual(
+            bridge.call_args.kwargs["internal_agent_id"],
+            external.provider_agent_id,
+        )
+        payload = response.json()
+        self.assertEqual(payload["id"], "run:external:vapi:vapi-call-sanitized-001")
+        self.assertEqual(
+            payload["conversations"][0]["id"],
+            "external:vapi:vapi-call-sanitized-001",
+        )
+        self.assertEqual(payload["conversations"][0]["provider_calls"], provider.calls)
+        self.assertGreater(provider.calls, 0)
+
+    def test_fetched_call_client_errors_have_safe_http_statuses(self) -> None:
+        cases = (
+            (VapiInvalidCallIdError("private call ID detail"), 400, "invalid"),
+            (VapiCallNotFoundError("private upstream body"), 404, "not found"),
+            (VapiConfigurationError("private config detail"), 503, "not configured"),
+            (VapiAuthenticationError("Authorization: Bearer secret"), 503, "unavailable"),
+            (VapiRateLimitError("private rate body"), 502, "temporarily unavailable"),
+            (VapiUpstreamError("private server body"), 502, "temporarily unavailable"),
+            (VapiConnectivityError("private network body"), 502, "temporarily unavailable"),
+            (VapiResponseError("private raw payload"), 502, "temporarily unavailable"),
+        )
+        for error, status, detail_fragment in cases:
+            with self.subTest(error=type(error).__name__):
+                service = VapiRunService(
+                    provider=RecordingProvider(),
+                    call_client=StubCallClient(error),
+                )
+                response = TestClient(
+                    create_app(vapi_run_service=service),
+                    raise_server_exceptions=False,
+                ).post("/api/runs/vapi/call-123/demo")
+                self.assertEqual(response.status_code, status)
+                self.assertIn(detail_fragment, response.json()["detail"].lower())
+                self.assertNotIn("private", response.text.lower())
+                self.assertNotIn("authorization", response.text.lower())
+                self.assertNotIn("secret", response.text.lower())
+
+    def test_default_endpoint_missing_vapi_key_is_safe_and_makes_no_request(self) -> None:
+        with patch(
+            "eval_api.app.VapiHttpCallClient.from_environment",
+            side_effect=VapiConfigurationError("VAPI_API_KEY is not configured"),
+        ) as client_factory:
+            response = TestClient(create_app()).post(
+                "/api/runs/vapi/call-123/demo"
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json(),
+            {"detail": "The Vapi integration is not configured."},
+        )
+        client_factory.assert_called_once_with()
+
+    def test_fetched_incomplete_call_is_rejected_by_existing_adapter(self) -> None:
+        payload = load_fixture()
+        payload["status"] = "in-progress"
+        service = VapiRunService(
+            provider=RecordingProvider(),
+            call_client=StubCallClient(payload),
+        )
+
+        response = TestClient(create_app(vapi_run_service=service)).post(
+            "/api/runs/vapi/call-123/demo"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(),
+            {"detail": "The fetched Vapi call is incomplete or unsupported."},
+        )
+
+    def test_missing_call_client_configuration_is_safe_and_fetches_nothing(self) -> None:
+        service = VapiRunService(provider=RecordingProvider())
+
+        response = TestClient(create_app(vapi_run_service=service)).post(
+            "/api/runs/vapi/call-123/demo"
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json(),
+            {"detail": "The Vapi integration is not configured."},
+        )
+
+    def test_fetched_call_evaluator_failure_is_safe_500(self) -> None:
+        service = VapiRunService(
+            provider=FailingProvider(),
+            call_client=StubCallClient(load_fixture()),
+        )
+
+        response = TestClient(
+            create_app(vapi_run_service=service),
+            raise_server_exceptions=False,
+        ).post("/api/runs/vapi/call-123/demo")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.json(),
+            {"detail": "The fetched Vapi call could not be evaluated."},
+        )
+        self.assertNotIn("private provider failure", response.text)
+
+    def test_fetched_raw_provider_metadata_never_reaches_response(self) -> None:
+        payload = copy.deepcopy(load_fixture())
+        payload.update(
+            {
+                "recordingUrl": "https://private.invalid/fetched-recording-secret",
+                "customer": {"number": "+18888888888"},
+                "metadata": {"marker": "fetched-provider-secret"},
+            }
+        )
+        service = VapiRunService(
+            provider=RecordingProvider(),
+            call_client=StubCallClient(payload),
+        )
+
+        response = TestClient(create_app(vapi_run_service=service)).post(
+            "/api/runs/vapi/call-123/demo"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        rendered = response.text.lower()
+        self.assertNotIn("fetched-recording-secret", rendered)
+        self.assertNotIn("+18888888888", rendered)
+        self.assertNotIn("fetched-provider-secret", rendered)
+
     def test_valid_payload_uses_adapter_bridge_and_application_owned_context(self) -> None:
         provider = RecordingProvider()
         adapter = RecordingAdapter()
