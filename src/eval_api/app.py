@@ -93,10 +93,7 @@ def _decode_callo_form(body: bytes) -> dict[str, object]:
     for field_name in CALLO_REQUIRED_FIELDS:
         values = parsed.get(field_name)
         if values is None:
-            raise HTTPException(
-                status_code=400,
-                detail="The Callo form postback is missing a required field.",
-            )
+            continue
         if len(values) != 1:
             raise HTTPException(
                 status_code=400,
@@ -104,6 +101,40 @@ def _decode_callo_form(body: bytes) -> dict[str, object]:
             )
         minimal_payload[field_name] = values[0]
     return minimal_payload
+
+
+def _decode_callo_query(request: Request) -> dict[str, object]:
+    minimal_payload: dict[str, object] = {}
+    for field_name in CALLO_REQUIRED_FIELDS:
+        values = request.query_params.getlist(field_name)
+        if not values:
+            continue
+        if len(values) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="The Callo query contains duplicate required fields.",
+            )
+        minimal_payload[field_name] = values[0]
+    return minimal_payload
+
+
+def _resolve_callo_payload(
+    query_payload: dict[str, object],
+    form_payload: dict[str, object],
+) -> dict[str, object]:
+    if query_payload and form_payload:
+        raise HTTPException(
+            status_code=400,
+            detail="The Callo postback cannot mix query and form fields.",
+        )
+
+    payload = query_payload or form_payload
+    if any(field_name not in payload for field_name in CALLO_REQUIRED_FIELDS):
+        raise HTTPException(
+            status_code=400,
+            detail="The Callo postback is missing a required field.",
+        )
+    return payload
 
 
 def create_app(
@@ -214,12 +245,20 @@ def create_app(
     async def callo_demo_postback(request: Request) -> RunDetailResponse:
         """Development-only Callo postback; authentication is not implemented."""
 
-        if _request_media_type(request) != CALLO_FORM_CONTENT_TYPE:
+        query_payload = _decode_callo_query(request)
+        body = await _read_bounded_callo_body(request)
+        if body and _request_media_type(request) != CALLO_FORM_CONTENT_TYPE:
             raise HTTPException(
                 status_code=415,
                 detail="The Callo endpoint requires application/x-www-form-urlencoded.",
             )
-        payload = _decode_callo_form(await _read_bounded_callo_body(request))
+        if not body and not query_payload and _request_media_type(request) != CALLO_FORM_CONTENT_TYPE:
+            raise HTTPException(
+                status_code=415,
+                detail="The Callo endpoint requires application/x-www-form-urlencoded.",
+            )
+        form_payload = _decode_callo_form(body) if body else {}
+        payload = _resolve_callo_payload(query_payload, form_payload)
         try:
             service = callo_run_service or CalloRunService(
                 provider_factory=DeepSeekProvider.from_environment

@@ -100,6 +100,102 @@ class RecordingCalloService:
 
 
 class CalloRunApiTests(unittest.TestCase):
+    def test_query_postback_with_empty_body_returns_run_detail_response(self) -> None:
+        service = RecordingCalloService()
+        payload = load_fixture()
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={
+                "ct_call_id": payload["ct_call_id"],
+                "ct_transcribing": payload["ct_transcribing"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(service.payloads, [payload])
+
+    def test_query_decoding_preserves_transcription_and_ignores_extra_fields(
+        self,
+    ) -> None:
+        service = RecordingCalloService()
+        payload = load_fixture()
+        transcription = payload["ct_transcribing"]
+        assert isinstance(transcription, str)
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={
+                "ct_call_id": "query-call",
+                "ct_transcribing": transcription,
+                "ct_phone": "+77000000000",
+                "ct_campaign": "ignored-campaign",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            service.payloads,
+            [{"ct_call_id": "query-call", "ct_transcribing": transcription}],
+        )
+
+    def test_duplicate_required_query_fields_return_safe_400(self) -> None:
+        fixture = load_fixture()
+        transcription = fixture["ct_transcribing"]
+        assert isinstance(transcription, str)
+        cases = (
+            [
+                ("ct_call_id", "first"),
+                ("ct_call_id", "second"),
+                ("ct_transcribing", transcription),
+            ],
+            [
+                ("ct_call_id", "one"),
+                ("ct_transcribing", transcription),
+                ("ct_transcribing", transcription),
+            ],
+        )
+
+        for params in cases:
+            service = RecordingCalloService()
+            with self.subTest(params=params):
+                response = TestClient(create_app(callo_run_service=service)).post(
+                    "/api/runs/callo/demo",
+                    params=params,
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(service.payloads, [])
+
+    def test_query_and_form_required_fields_cannot_be_mixed(self) -> None:
+        service = RecordingCalloService()
+        fixture = load_fixture()
+
+        response = TestClient(create_app(callo_run_service=service)).post(
+            "/api/runs/callo/demo",
+            params={"ct_call_id": "query-call"},
+            data={"ct_transcribing": fixture["ct_transcribing"]},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(service.payloads, [])
+
+    def test_query_missing_required_field_returns_safe_400(self) -> None:
+        fixture = load_fixture()
+        cases = (
+            {"ct_call_id": fixture["ct_call_id"]},
+            {"ct_transcribing": fixture["ct_transcribing"]},
+        )
+
+        for params in cases:
+            service = RecordingCalloService()
+            with self.subTest(params=params):
+                response = TestClient(create_app(callo_run_service=service)).post(
+                    "/api/runs/callo/demo",
+                    params=params,
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(service.payloads, [])
+
     def test_valid_form_postback_returns_existing_run_detail_response(self) -> None:
         provider = PassProvider()
         payload = load_fixture()
