@@ -41,9 +41,21 @@ The first development endpoints are:
 ```text
 GET http://localhost:8000/health
 GET http://localhost:8000/api/runs/demo
+POST http://localhost:8000/api/runs/vapi/demo
 ```
 
 `/api/runs/demo` evaluates one frozen public transcript through `eval_core`. Set `DEEPSEEK_API_KEY` before calling it; automated tests replace the provider and never access the network.
+
+The Vapi route is a development completed-call ingestion endpoint, not a webhook or production Vapi integration. It accepts an already-obtained completed-call JSON payload and evaluates the normalized public transcript using application-owned demo context:
+
+```bash
+curl -X POST \
+  http://127.0.0.1:8000/api/runs/vapi/demo \
+  -H 'Content-Type: application/json' \
+  --data @tests/ingestion/fixtures/vapi_completed_call.json
+```
+
+Conversation IDs use `external:vapi:{external_id}` and run IDs use `run:external:vapi:{external_id}`. Provider agent IDs do not replace Eval's application-owned internal agent ID.
 
 ## Web development
 

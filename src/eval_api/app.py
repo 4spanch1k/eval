@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from eval_api.models import HealthResponse, RunDetailResponse
-from eval_api.services import RunService
+from eval_api.services import RunService, VapiRunService
 from eval_core.providers import DeepSeekProvider
+from eval_ingestion.errors import IngestionError
 
 
 LOCAL_WEB_ORIGINS = (
@@ -16,13 +17,16 @@ LOCAL_WEB_ORIGINS = (
 )
 
 
-def create_app(run_service: RunService | None = None) -> FastAPI:
+def create_app(
+    run_service: RunService | None = None,
+    vapi_run_service: VapiRunService | None = None,
+) -> FastAPI:
     application = FastAPI(title="Eval API", version="0.1.0")
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(LOCAL_WEB_ORIGINS),
         allow_credentials=False,
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
         allow_headers=["Accept", "Content-Type"],
     )
 
@@ -41,6 +45,24 @@ def create_app(run_service: RunService | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=500,
                 detail="The demo run could not be evaluated.",
+            ) from None
+
+    @application.post("/api/runs/vapi/demo", response_model=RunDetailResponse)
+    def vapi_demo_run(payload: object = Body(...)) -> RunDetailResponse:
+        try:
+            service = vapi_run_service or VapiRunService(
+                provider_factory=DeepSeekProvider.from_environment
+            )
+            return service.evaluate_completed_call(payload)
+        except IngestionError:
+            raise HTTPException(
+                status_code=400,
+                detail="The Vapi completed-call payload is invalid or unsupported.",
+            ) from None
+        except Exception:
+            raise HTTPException(
+                status_code=500,
+                detail="The Vapi completed call could not be evaluated.",
             ) from None
 
     return application
