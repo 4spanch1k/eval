@@ -10,6 +10,7 @@ from enum import StrEnum
 
 class ExternalProvider(StrEnum):
     VAPI = "vapi"
+    CALLO = "callo"
 
 
 class ExternalSpeaker(StrEnum):
@@ -30,6 +31,14 @@ def _require_optional_text(value: str | None, field_name: str) -> str | None:
     if value is None:
         return None
     return _require_text(value, field_name)
+
+
+def _require_preserved_text(value: str, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be empty")
+    return value
 
 
 def _require_non_negative_number(
@@ -74,7 +83,7 @@ class ExternalTurn:
             raise ValueError("index must be a non-negative integer")
         if not isinstance(self.speaker, ExternalSpeaker):
             raise TypeError("speaker must be an ExternalSpeaker")
-        object.__setattr__(self, "text", _require_text(self.text, "text"))
+        object.__setattr__(self, "text", _require_preserved_text(self.text, "text"))
         object.__setattr__(
             self,
             "start_offset_seconds",

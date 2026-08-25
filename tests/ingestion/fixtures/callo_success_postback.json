@@ -1,0 +1,4 @@
+{
+  "ct_call_id": "260825000000001",
+  "ct_transcribing": "[{\"channel\": 0, \"start_time\": 2.12, \"end_time\": 9.72, \"normal_text\": \"Здравствуйте, чем могу помочь?\"}, {\"channel\": 1, \"start_time\": 10.03, \"end_time\": 13.43, \"normal_text\": \"Я хачу узнать где мой заказ\"}, {\"channel\": 0, \"start_time\": 14.1, \"end_time\": 17.5, \"normal_text\": \"Назовите номер заказа.\"}, {\"channel\": 1, \"start_time\": 18.0, \"end_time\": 21.25, \"normal_text\": \"Номера сейчас нет\"}]"
+}
