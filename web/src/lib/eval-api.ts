@@ -53,11 +53,22 @@ export type DemoRunFetchResult =
   | { ok: true; data: RunDetailResponse }
   | { ok: false };
 
+export type EvaluateVapiCallError =
+  | "invalid_call"
+  | "not_found"
+  | "upstream_unavailable"
+  | "integration_not_configured"
+  | "evaluation_failed"
+  | "api_unavailable";
+
+export type EvaluateVapiCallResult =
+  | { ok: true; data: RunDetailResponse }
+  | { ok: false; error: EvaluateVapiCallError };
+
 const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
 
 export async function fetchDemoRun(): Promise<DemoRunFetchResult> {
-  const configuredBaseUrl = process.env.EVAL_API_BASE_URL?.trim();
-  const baseUrl = (configuredBaseUrl || DEFAULT_API_BASE_URL).replace(/\/$/, "");
+  const baseUrl = evalApiBaseUrl();
 
   try {
     const response = await fetch(`${baseUrl}/api/runs/demo`, {
@@ -71,6 +82,44 @@ export async function fetchDemoRun(): Promise<DemoRunFetchResult> {
   } catch {
     return { ok: false };
   }
+}
+
+export async function evaluateVapiCall(callId: string): Promise<EvaluateVapiCallResult> {
+  const normalizedCallId = callId.trim();
+  if (!normalizedCallId) {
+    return { ok: false, error: "invalid_call" };
+  }
+
+  try {
+    const response = await fetch(
+      `${evalApiBaseUrl()}/api/runs/vapi/${encodeURIComponent(normalizedCallId)}/demo`,
+      {
+        method: "POST",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      },
+    );
+    if (!response.ok) {
+      return { ok: false, error: errorForStatus(response.status) };
+    }
+    return { ok: true, data: parseRunDetailResponse(await response.json()) };
+  } catch {
+    return { ok: false, error: "api_unavailable" };
+  }
+}
+
+function evalApiBaseUrl(): string {
+  const configuredBaseUrl = process.env.EVAL_API_BASE_URL?.trim();
+  return (configuredBaseUrl || DEFAULT_API_BASE_URL).replace(/\/$/, "");
+}
+
+function errorForStatus(status: number): EvaluateVapiCallError {
+  if (status === 400) return "invalid_call";
+  if (status === 404) return "not_found";
+  if (status === 502) return "upstream_unavailable";
+  if (status === 503) return "integration_not_configured";
+  if (status === 500) return "evaluation_failed";
+  return "api_unavailable";
 }
 
 export function parseRunDetailResponse(value: unknown): RunDetailResponse {

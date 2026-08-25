@@ -10,21 +10,27 @@ import type {
 } from "@/lib/eval-api";
 import type { RunStatus, Verdict } from "@/lib/product-data";
 
-export function ApiRunDetail({ run, selectedConversationId }: { run: RunDetailResponse; selectedConversationId?: string }) {
+type ApiRunDetailProps = {
+  run: RunDetailResponse;
+  selectedConversationId?: string;
+  presentation?: "page" | "transient";
+};
+
+export function ApiRunDetail({ run, selectedConversationId, presentation = "page" }: ApiRunDetailProps) {
   const defaultConversation = run.conversations[0];
   const selectedId = selectedConversationId ?? defaultConversation?.id;
   const selectedConversation = run.conversations.find((item) => item.id === selectedId);
   const issueCount = run.conversations.reduce((total, item) => total + item.issues.length, 0);
   const providerCalls = sumProviderCalls(run.conversations);
   const runVerdict: Verdict = run.summary.failed > 0 ? "Fail" : "Pass";
+  const transient = presentation === "transient";
 
   return <div className="page-stack">
-    <div className="breadcrumb"><Link href="/app/runs">Test Runs</Link><span>/</span><span>{run.id}</span></div>
-    <PageHeader title="Demo API Run" description="Real evaluator output from eval_core through the local API." actions={<><span className="demo-state">eval_core result via local API</span><StatusBadge value={toUiStatus(run.status)}/></>}/>
+    {transient ? <div className="transient-result-header"><div><span>Evaluation result</span><h2>{run.id}</h2><p>Returned by the Eval API for this request. This result is not persisted.</p></div><StatusBadge value={toUiStatus(run.status)}/></div> : <><div className="breadcrumb"><Link href="/app/runs">Test Runs</Link><span>/</span><span>{run.id}</span></div><PageHeader title="Demo API Run" description="Real evaluator output from eval_core through the local API." actions={<><span className="demo-state">eval_core result via local API</span><StatusBadge value={toUiStatus(run.status)}/></>}/></>}
     <section className="metric-grid four"><MetricCard label="Run Verdict" value={runVerdict} delta={issueCount ? `${issueCount} issues` : undefined} tone={issueCount ? "negative" : "positive"} detail="API result" href="#evidence"/><MetricCard label="Conversations" value={String(run.summary.total)} href="#conversations"/><MetricCard label="Passed" value={`${run.summary.passed} / ${run.summary.total}`}/><MetricCard label="Provider Calls" value={providerCalls === null ? "Not provided" : String(providerCalls)} href="#provider-calls"/></section>
 
     <section className="run-workspace" id="conversations">
-      <aside className="panel conversation-rail"><div className="section-heading"><div><h2>Conversations</h2><p>{run.conversations.length} returned by the API</p></div></div>{run.conversations.length ? <nav aria-label="Run conversations">{run.conversations.map((item) => <Link className={item.id === selectedId ? "active" : ""} href={`/app/runs/demo?conversation=${encodeURIComponent(item.id)}`} key={item.id}><span><strong>{item.name}</strong><small>{item.id} · {providerCallLabel(item.provider_calls)}</small></span><VerdictBadge value={toUiVerdict(item.verdict)}/></Link>)}</nav> : <div className="evaluation-empty"><strong>No conversations returned</strong><span>The API response does not contain conversation results.</span></div>}</aside>
+      <aside className="panel conversation-rail"><div className="section-heading"><div><h2>Conversations</h2><p>{run.conversations.length} returned by the API</p></div></div>{run.conversations.length ? <nav aria-label="Run conversations">{run.conversations.map((item) => transient ? <div className={`transient-conversation ${item.id === selectedId ? "active" : ""}`} key={item.id}><span><strong>{item.name}</strong><small>{item.id} · {providerCallLabel(item.provider_calls)}</small></span><VerdictBadge value={toUiVerdict(item.verdict)}/></div> : <Link className={item.id === selectedId ? "active" : ""} href={`/app/runs/demo?conversation=${encodeURIComponent(item.id)}`} key={item.id}><span><strong>{item.name}</strong><small>{item.id} · {providerCallLabel(item.provider_calls)}</small></span><VerdictBadge value={toUiVerdict(item.verdict)}/></Link>)}</nav> : <div className="evaluation-empty"><strong>No conversations returned</strong><span>The API response does not contain conversation results.</span></div>}</aside>
 
       {selectedConversation ? <>
         <article className="panel transcript-panel"><div className="section-heading"><div><h2>Evidence</h2><p>Exact evaluator evidence exposed by the API</p></div><VerdictBadge value={toUiVerdict(selectedConversation.verdict)}/></div><div className="transcript evidence-list">
@@ -33,7 +39,7 @@ export function ApiRunDetail({ run, selectedConversationId }: { run: RunDetailRe
         </div></article>
 
         <ApiEvaluationInspector conversation={selectedConversation} runStatus={run.status}/>
-      </> : <div className="panel conversation-empty"><strong>Conversation details are unavailable</strong><p>The API did not return a conversation matching “{selectedId ?? "not selected"}”. No static demo content has been substituted.</p>{defaultConversation ? <Link className="button" href={`/app/runs/demo?conversation=${encodeURIComponent(defaultConversation.id)}`}>Open available conversation</Link> : <Link className="button" href="/app/runs">Back to Test Runs</Link>}</div>}
+      </> : <div className="panel conversation-empty"><strong>Conversation details are unavailable</strong><p>The API did not return a conversation matching “{selectedId ?? "not selected"}”. No static demo content has been substituted.</p>{defaultConversation && !transient ? <Link className="button" href={`/app/runs/demo?conversation=${encodeURIComponent(defaultConversation.id)}`}>Open available conversation</Link> : <Link className="button" href="/app/runs">Back to Test Runs</Link>}</div>}
     </section>
   </div>;
 }
