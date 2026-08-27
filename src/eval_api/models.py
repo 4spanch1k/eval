@@ -28,6 +28,12 @@ class HealthResponse(ApiModel):
     status: str = "ok"
 
 
+class EvaluationContextSummaryResponse(ApiModel):
+    id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+
+
 class EvidenceResponse(ApiModel):
     turn_index: int = Field(ge=0)
     speaker: MessageSpeaker

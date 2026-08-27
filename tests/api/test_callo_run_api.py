@@ -12,6 +12,10 @@ from eval_api.app import CALLO_POSTBACK_MAX_BYTES, create_app
 from eval_api.models import RunDetailResponse, RunStatus, RunSummaryResponse
 from eval_api.services import CalloRunService
 from eval_api.services.callo_run_service import CalloRunEvaluationError
+from eval_api.services.external_evaluation_context import (
+    DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID,
+    ExternalEvaluationContext,
+)
 
 
 FIXTURE = (
@@ -21,6 +25,22 @@ FIXTURE = (
     / "callo_success_postback.json"
 )
 FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
+CALLO_URL = (
+    "/api/runs/callo/demo?evaluation_context_id="
+    f"{DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID}"
+)
+
+
+def with_context(params):
+    if isinstance(params, dict):
+        return {
+            "evaluation_context_id": DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID,
+            **params,
+        }
+    return [
+        ("evaluation_context_id", DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID),
+        *params,
+    ]
 
 
 def load_fixture() -> dict[str, object]:
@@ -90,9 +110,16 @@ class FailingProvider:
 class RecordingCalloService:
     def __init__(self) -> None:
         self.payloads: list[Mapping[str, object]] = []
+        self.contexts: list[ExternalEvaluationContext] = []
 
-    def evaluate_postback(self, payload: Mapping[str, object]) -> RunDetailResponse:
+    def evaluate_postback(
+        self,
+        payload: Mapping[str, object],
+        *,
+        evaluation_context: ExternalEvaluationContext,
+    ) -> RunDetailResponse:
         self.payloads.append(payload)
+        self.contexts.append(evaluation_context)
         return RunDetailResponse(
             id="run:external:callo:recorded",
             status=RunStatus.COMPLETED,
@@ -107,11 +134,11 @@ class CalloRunApiTests(unittest.TestCase):
         payload = load_fixture()
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={
+            CALLO_URL,
+            params=with_context({
                 "ct_call_id": payload["ct_call_id"],
                 "ct_transcribing": payload["ct_transcribing"],
-            },
+            }),
         )
 
         self.assertEqual(response.status_code, 200)
@@ -126,13 +153,13 @@ class CalloRunApiTests(unittest.TestCase):
         assert isinstance(transcription, str)
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={
+            CALLO_URL,
+            params=with_context({
                 "ct_call_id": "query-call",
                 "ct_transcribing": transcription,
                 "ct_phone": "+77000000000",
                 "ct_campaign": "ignored-campaign",
-            },
+            }),
         )
 
         self.assertEqual(response.status_code, 200)
@@ -162,8 +189,8 @@ class CalloRunApiTests(unittest.TestCase):
             service = RecordingCalloService()
             with self.subTest(params=params):
                 response = TestClient(create_app(callo_run_service=service)).post(
-                    "/api/runs/callo/demo",
-                    params=params,
+                    CALLO_URL,
+                    params=with_context(params),
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(service.payloads, [])
@@ -174,8 +201,8 @@ class CalloRunApiTests(unittest.TestCase):
         call_id = fixture["ct_call_id"]
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={"ct_call_id": call_id},
+            CALLO_URL,
+            params=with_context({"ct_call_id": call_id}),
             data={
                 "ct_call_id": call_id,
                 "ct_transcribing": fixture["ct_transcribing"],
@@ -191,11 +218,11 @@ class CalloRunApiTests(unittest.TestCase):
         call_id = fixture["ct_call_id"]
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={
+            CALLO_URL,
+            params=with_context({
                 "ct_call_id": call_id,
                 "ct_transcribing": fixture["ct_transcribing"],
-            },
+            }),
             data={"ct_call_id": call_id},
         )
 
@@ -207,8 +234,8 @@ class CalloRunApiTests(unittest.TestCase):
         fixture = load_fixture()
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={"ct_call_id": "query-call"},
+            CALLO_URL,
+            params=with_context({"ct_call_id": "query-call"}),
             data={
                 "ct_call_id": "form-call",
                 "ct_transcribing": fixture["ct_transcribing"],
@@ -224,11 +251,11 @@ class CalloRunApiTests(unittest.TestCase):
         transcription = fixture["ct_transcribing"]
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={
+            CALLO_URL,
+            params=with_context({
                 "ct_call_id": fixture["ct_call_id"],
                 "ct_transcribing": transcription,
-            },
+            }),
             data={"ct_transcribing": transcription},
         )
 
@@ -240,11 +267,11 @@ class CalloRunApiTests(unittest.TestCase):
         fixture = load_fixture()
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
-            params={
+            CALLO_URL,
+            params=with_context({
                 "ct_call_id": fixture["ct_call_id"],
                 "ct_transcribing": fixture["ct_transcribing"],
-            },
+            }),
             data={"ct_transcribing": "[]"},
         )
 
@@ -268,8 +295,8 @@ class CalloRunApiTests(unittest.TestCase):
             service = RecordingCalloService()
             with self.subTest(params=params, data=data):
                 response = TestClient(create_app(callo_run_service=service)).post(
-                    "/api/runs/callo/demo",
-                    params=params,
+                    CALLO_URL,
+                    params=with_context(params),
                     data=data,
                 )
                 self.assertEqual(response.status_code, 200)
@@ -286,8 +313,8 @@ class CalloRunApiTests(unittest.TestCase):
             service = RecordingCalloService()
             with self.subTest(params=params):
                 response = TestClient(create_app(callo_run_service=service)).post(
-                    "/api/runs/callo/demo",
-                    params=params,
+                    CALLO_URL,
+                    params=with_context(params),
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(service.payloads, [])
@@ -298,7 +325,7 @@ class CalloRunApiTests(unittest.TestCase):
 
         response = TestClient(
             create_app(callo_run_service=CalloRunService(provider=provider))
-        ).post("/api/runs/callo/demo", data=payload)
+        ).post(CALLO_URL, data=payload)
 
         self.assertEqual(response.status_code, 200)
         rendered = response.json()
@@ -328,7 +355,7 @@ class CalloRunApiTests(unittest.TestCase):
         )
 
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
+            CALLO_URL,
             content=encoded,
             headers={"Content-Type": f"{FORM_CONTENT_TYPE}; charset=utf-8"},
         )
@@ -351,7 +378,7 @@ class CalloRunApiTests(unittest.TestCase):
             payload.pop(missing_field)
             with self.subTest(missing_field=missing_field):
                 response = TestClient(create_app(callo_run_service=service)).post(
-                    "/api/runs/callo/demo",
+                    CALLO_URL,
                     data=payload,
                 )
                 self.assertEqual(response.status_code, 400)
@@ -377,7 +404,7 @@ class CalloRunApiTests(unittest.TestCase):
             service = RecordingCalloService()
             with self.subTest(fields=fields):
                 response = TestClient(create_app(callo_run_service=service)).post(
-                    "/api/runs/callo/demo",
+                    CALLO_URL,
                     content=urlencode(fields),
                     headers={"Content-Type": FORM_CONTENT_TYPE},
                 )
@@ -389,7 +416,7 @@ class CalloRunApiTests(unittest.TestCase):
         response = TestClient(
             create_app(callo_run_service=CalloRunService(provider=PassProvider()))
         ).post(
-            "/api/runs/callo/demo",
+            CALLO_URL,
             data={
                 "ct_call_id": "call-private",
                 "ct_transcribing": private_transcript,
@@ -409,7 +436,7 @@ class CalloRunApiTests(unittest.TestCase):
             service = RecordingCalloService()
             with self.subTest(content_type=content_type):
                 response = TestClient(create_app(callo_run_service=service)).post(
-                    "/api/runs/callo/demo",
+                    CALLO_URL,
                     content="{}",
                     headers={"Content-Type": content_type},
                 )
@@ -419,7 +446,7 @@ class CalloRunApiTests(unittest.TestCase):
     def test_oversized_content_length_is_rejected_before_evaluation(self) -> None:
         service = RecordingCalloService()
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
+            CALLO_URL,
             content="ct_call_id=small",
             headers={
                 "Content-Type": FORM_CONTENT_TYPE,
@@ -433,7 +460,7 @@ class CalloRunApiTests(unittest.TestCase):
     def test_oversized_stream_is_rejected_when_content_length_is_incorrect(self) -> None:
         service = RecordingCalloService()
         response = TestClient(create_app(callo_run_service=service)).post(
-            "/api/runs/callo/demo",
+            CALLO_URL,
             content=b"x" * (CALLO_POSTBACK_MAX_BYTES + 1),
             headers={
                 "Content-Type": FORM_CONTENT_TYPE,
@@ -450,7 +477,7 @@ class CalloRunApiTests(unittest.TestCase):
                 callo_run_service=CalloRunService(provider=FailingProvider())
             ),
             raise_server_exceptions=False,
-        ).post("/api/runs/callo/demo", data=load_fixture())
+        ).post(CALLO_URL, data=load_fixture())
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(

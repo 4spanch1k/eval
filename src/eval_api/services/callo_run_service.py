@@ -6,37 +6,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from eval_api.models import RunDetailResponse
+from eval_api.services.external_evaluation_context import ExternalEvaluationContext
 from eval_api.services.external_run_evaluation import evaluate_external_conversation
-from eval_core.demo import demo_agent_specification, demo_scenario_by_id
-from eval_core.domain import AgentSpecification, Scenario
 from eval_core.interfaces import LLMProvider
 from eval_ingestion import ConversationIngestionAdapter, to_eval_conversation
 from eval_ingestion.providers import CalloConversationAdapter
 
 
-CALLO_DEMO_SCENARIO_ID = "status_without_order_number"
-CALLO_DEMO_INTERNAL_AGENT_ID = "demo-store-agent"
-
-
 class CalloRunEvaluationError(RuntimeError):
     """Callo data normalized, but the internal evaluation could not complete."""
-
-
-@dataclass(frozen=True, slots=True)
-class CalloDemoEvaluationContext:
-    """Application-owned development context; never derived from Callo data."""
-
-    scenario: Scenario
-    specification: AgentSpecification
-    internal_agent_id: str
-
-
-def callo_demo_evaluation_context() -> CalloDemoEvaluationContext:
-    return CalloDemoEvaluationContext(
-        scenario=demo_scenario_by_id(CALLO_DEMO_SCENARIO_ID),
-        specification=demo_agent_specification(),
-        internal_agent_id=CALLO_DEMO_INTERNAL_AGENT_ID,
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,13 +24,12 @@ class CalloRunService:
     provider: LLMProvider | None = None
     provider_factory: Callable[[], LLMProvider] | None = None
     adapter: ConversationIngestionAdapter = field(default_factory=CalloConversationAdapter)
-    context: CalloDemoEvaluationContext = field(
-        default_factory=callo_demo_evaluation_context
-    )
 
     def evaluate_postback(
         self,
         payload: Mapping[str, object],
+        *,
+        evaluation_context: ExternalEvaluationContext,
     ) -> RunDetailResponse:
         external = self.adapter.normalize(payload)
         provider = self.provider
@@ -71,9 +48,7 @@ class CalloRunService:
         try:
             return evaluate_external_conversation(
                 external=external,
-                scenario=self.context.scenario,
-                specification=self.context.specification,
-                internal_agent_id=self.context.internal_agent_id,
+                evaluation_context=evaluation_context,
                 provider=provider,
                 conversation_builder=to_eval_conversation,
                 unavailable_message=(

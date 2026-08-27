@@ -21,6 +21,9 @@ from eval_api.clients import (
     VapiUpstreamError,
 )
 from eval_api.services import RunService, VapiRunService
+from eval_api.services.external_evaluation_context import (
+    DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID,
+)
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_ingestion.models import ExternalConversation
 from eval_ingestion.providers import VapiConversationAdapter
@@ -36,6 +39,13 @@ FIXTURE = (
 
 def load_fixture() -> dict[str, object]:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def contextual_url(path: str) -> str:
+    return (
+        f"{path}?evaluation_context_id="
+        f"{DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID}"
+    )
 
 
 def _schema_status_values(schema: Mapping[str, object]) -> tuple[str, ...]:
@@ -160,7 +170,7 @@ class VapiRunApiTests(unittest.TestCase):
             wraps=service_module.to_eval_conversation,
         ) as bridge:
             response = TestClient(create_app(vapi_run_service=service)).post(
-                "/api/runs/vapi/call-requested-by-user/demo"
+                contextual_url("/api/runs/vapi/call-requested-by-user/demo")
             )
 
         self.assertEqual(response.status_code, 200)
@@ -209,7 +219,7 @@ class VapiRunApiTests(unittest.TestCase):
                 response = TestClient(
                     create_app(vapi_run_service=service),
                     raise_server_exceptions=False,
-                ).post("/api/runs/vapi/call-123/demo")
+                ).post(contextual_url("/api/runs/vapi/call-123/demo"))
                 self.assertEqual(response.status_code, status)
                 self.assertIn(detail_fragment, response.json()["detail"].lower())
                 self.assertNotIn("private", response.text.lower())
@@ -222,7 +232,7 @@ class VapiRunApiTests(unittest.TestCase):
             side_effect=VapiConfigurationError("VAPI_API_KEY is not configured"),
         ) as client_factory:
             response = TestClient(create_app()).post(
-                "/api/runs/vapi/call-123/demo"
+                contextual_url("/api/runs/vapi/call-123/demo")
             )
 
         self.assertEqual(response.status_code, 503)
@@ -241,7 +251,7 @@ class VapiRunApiTests(unittest.TestCase):
         )
 
         response = TestClient(create_app(vapi_run_service=service)).post(
-            "/api/runs/vapi/call-123/demo"
+            contextual_url("/api/runs/vapi/call-123/demo")
         )
 
         self.assertEqual(response.status_code, 400)
@@ -254,7 +264,7 @@ class VapiRunApiTests(unittest.TestCase):
         service = VapiRunService(provider=RecordingProvider())
 
         response = TestClient(create_app(vapi_run_service=service)).post(
-            "/api/runs/vapi/call-123/demo"
+            contextual_url("/api/runs/vapi/call-123/demo")
         )
 
         self.assertEqual(response.status_code, 503)
@@ -272,7 +282,7 @@ class VapiRunApiTests(unittest.TestCase):
         response = TestClient(
             create_app(vapi_run_service=service),
             raise_server_exceptions=False,
-        ).post("/api/runs/vapi/call-123/demo")
+        ).post(contextual_url("/api/runs/vapi/call-123/demo"))
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(
@@ -296,7 +306,7 @@ class VapiRunApiTests(unittest.TestCase):
         )
 
         response = TestClient(create_app(vapi_run_service=service)).post(
-            "/api/runs/vapi/call-123/demo"
+            contextual_url("/api/runs/vapi/call-123/demo")
         )
 
         self.assertEqual(response.status_code, 200)
@@ -318,7 +328,7 @@ class VapiRunApiTests(unittest.TestCase):
             wraps=service_module.to_eval_conversation,
         ) as bridge:
             response = TestClient(create_app(vapi_run_service=service)).post(
-                "/api/runs/vapi/demo",
+                contextual_url("/api/runs/vapi/demo"),
                 json=load_fixture(),
             )
 
@@ -354,7 +364,7 @@ class VapiRunApiTests(unittest.TestCase):
         service = VapiRunService(provider=provider)
 
         response = TestClient(create_app(vapi_run_service=service)).post(
-            "/api/runs/vapi/demo",
+            contextual_url("/api/runs/vapi/demo"),
             json=load_fixture(),
         )
 
@@ -370,7 +380,7 @@ class VapiRunApiTests(unittest.TestCase):
         provider = RecordingProvider(fail_one_criterion=True)
         response = TestClient(
             create_app(vapi_run_service=VapiRunService(provider=provider))
-        ).post("/api/runs/vapi/demo", json=load_fixture())
+        ).post(contextual_url("/api/runs/vapi/demo"), json=load_fixture())
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -401,11 +411,11 @@ class VapiRunApiTests(unittest.TestCase):
         malformed["messages"] = [
             {"role": "private-role", "message": "private transcript detail"}
         ]
-        malformed_response = client.post("/api/runs/vapi/demo", json=malformed)
+        malformed_response = client.post(contextual_url("/api/runs/vapi/demo"), json=malformed)
 
         incomplete = load_fixture()
         incomplete["status"] = "in-progress"
-        incomplete_response = client.post("/api/runs/vapi/demo", json=incomplete)
+        incomplete_response = client.post(contextual_url("/api/runs/vapi/demo"), json=incomplete)
 
         for response in (malformed_response, incomplete_response):
             self.assertEqual(response.status_code, 400)
@@ -418,7 +428,7 @@ class VapiRunApiTests(unittest.TestCase):
     def test_non_object_payload_returns_safe_400(self) -> None:
         response = TestClient(
             create_app(vapi_run_service=VapiRunService(provider=RecordingProvider()))
-        ).post("/api/runs/vapi/demo", json=["not", "an", "object"])
+        ).post(contextual_url("/api/runs/vapi/demo"), json=["not", "an", "object"])
 
         self.assertEqual(response.status_code, 400)
 
@@ -429,7 +439,7 @@ class VapiRunApiTests(unittest.TestCase):
             )
         )
         response = TestClient(create_app(vapi_run_service=service)).post(
-            "/api/runs/vapi/demo",
+            contextual_url("/api/runs/vapi/demo"),
             json={"status": "ended"},
         )
 
@@ -439,7 +449,7 @@ class VapiRunApiTests(unittest.TestCase):
         response = TestClient(
             create_app(vapi_run_service=VapiRunService(provider=FailingProvider())),
             raise_server_exceptions=False,
-        ).post("/api/runs/vapi/demo", json=load_fixture())
+        ).post(contextual_url("/api/runs/vapi/demo"), json=load_fixture())
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(
@@ -465,7 +475,7 @@ class VapiRunApiTests(unittest.TestCase):
 
         response = TestClient(
             create_app(vapi_run_service=VapiRunService(provider=provider))
-        ).post("/api/runs/vapi/demo", json=payload)
+        ).post(contextual_url("/api/runs/vapi/demo"), json=payload)
 
         self.assertEqual(response.status_code, 200)
         combined_runtime = (response.text + "\n" + "\n".join(provider.prompts)).lower()

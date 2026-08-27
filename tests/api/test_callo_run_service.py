@@ -12,6 +12,10 @@ from eval_api.services.callo_run_service import (
     CalloRunEvaluationError,
     CalloRunService,
 )
+from eval_api.services.external_evaluation_context import (
+    DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID,
+    resolve_external_evaluation_context,
+)
 from eval_core.demo import demo_agent_specification, demo_scenario_by_id
 from eval_ingestion.errors import MissingExternalIdError
 from eval_ingestion.models import ExternalConversation
@@ -28,6 +32,12 @@ FIXTURE = (
 
 def load_fixture() -> dict[str, object]:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def evaluation_context():
+    return resolve_external_evaluation_context(
+        DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID
+    )
 
 
 def _schema_status_values(schema: Mapping[str, object]) -> tuple[str, ...]:
@@ -151,7 +161,9 @@ class CalloRunServiceTests(unittest.TestCase):
             "to_eval_conversation",
             wraps=service_module.to_eval_conversation,
         ) as bridge:
-            result = service.evaluate_postback(load_fixture())
+            result = service.evaluate_postback(
+                load_fixture(), evaluation_context=evaluation_context()
+            )
 
         self.assertIsInstance(result, RunDetailResponse)
         self.assertEqual(adapter.calls, 1)
@@ -191,7 +203,9 @@ class CalloRunServiceTests(unittest.TestCase):
             "to_eval_conversation",
             wraps=service_module.to_eval_conversation,
         ) as bridge:
-            service.evaluate_postback(payload)
+            service.evaluate_postback(
+                payload, evaluation_context=evaluation_context()
+            )
 
         self.assertEqual(
             bridge.call_args.kwargs,
@@ -214,7 +228,9 @@ class CalloRunServiceTests(unittest.TestCase):
         payload = payload_with_agent_estimate()
         provider = RecordingProvider(failed_evidence=(2, evidence))
 
-        result = CalloRunService(provider=provider).evaluate_postback(payload)
+        result = CalloRunService(provider=provider).evaluate_postback(
+            payload, evaluation_context=evaluation_context()
+        )
 
         self.assertEqual(result.summary.failed, 1)
         conversation = result.conversations[0]
@@ -252,7 +268,9 @@ class CalloRunServiceTests(unittest.TestCase):
             }
         )
 
-        result = CalloRunService(provider=provider).evaluate_postback(payload)
+        result = CalloRunService(provider=provider).evaluate_postback(
+            payload, evaluation_context=evaluation_context()
+        )
 
         rendered = result.model_dump_json() + "\n" + "\n".join(provider.prompts)
         for forbidden in (
@@ -270,10 +288,14 @@ class CalloRunServiceTests(unittest.TestCase):
         malformed = load_fixture()
         malformed.pop("ct_call_id")
         with self.assertRaises(MissingExternalIdError):
-            CalloRunService(provider=RecordingProvider()).evaluate_postback(malformed)
+            CalloRunService(provider=RecordingProvider()).evaluate_postback(
+                malformed, evaluation_context=evaluation_context()
+            )
 
         with self.assertRaises(CalloRunEvaluationError) as context:
-            CalloRunService(provider=FailingProvider()).evaluate_postback(load_fixture())
+            CalloRunService(provider=FailingProvider()).evaluate_postback(
+                load_fixture(), evaluation_context=evaluation_context()
+            )
         self.assertNotIn("private provider failure", str(context.exception))
 
 

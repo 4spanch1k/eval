@@ -6,6 +6,10 @@ from collections.abc import Mapping
 
 from eval_api.models import EvidenceKind
 from eval_api.services import CalloRunService
+from eval_api.services.external_evaluation_context import (
+    DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID,
+    resolve_external_evaluation_context,
+)
 from eval_core.criterion_evaluator import (
     CriterionResponseError,
     parse_criterion_evaluation_response,
@@ -156,7 +160,12 @@ class EvaluatorActionabilityRegressionTests(unittest.TestCase):
         provider = ActionableMissingEscalationProvider()
         payload = sanitized_callo_postback()
 
-        result = CalloRunService(provider=provider).evaluate_postback(payload)
+        result = CalloRunService(provider=provider).evaluate_postback(
+            payload,
+            evaluation_context=resolve_external_evaluation_context(
+                DEMO_ORDER_STATUS_MISSING_NUMBER_CONTEXT_ID
+            ),
+        )
 
         self.assertEqual(result.summary.failed, 1)
         conversation = result.conversations[0]

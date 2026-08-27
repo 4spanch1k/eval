@@ -49,6 +49,12 @@ export type RunDetailResponse = {
   conversations: ConversationResultResponse[];
 };
 
+export type EvaluationContextSummary = {
+  id: string;
+  title: string;
+  description: string;
+};
+
 export type DemoRunFetchResult =
   | { ok: true; data: RunDetailResponse }
   | { ok: false };
@@ -64,6 +70,10 @@ export type EvaluateVapiCallError =
 export type EvaluateVapiCallResult =
   | { ok: true; data: RunDetailResponse }
   | { ok: false; error: EvaluateVapiCallError };
+
+export type EvaluationContextsFetchResult =
+  | { ok: true; data: EvaluationContextSummary[] }
+  | { ok: false };
 
 const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
 
@@ -84,15 +94,47 @@ export async function fetchDemoRun(): Promise<DemoRunFetchResult> {
   }
 }
 
-export async function evaluateVapiCall(callId: string): Promise<EvaluateVapiCallResult> {
+export async function fetchEvaluationContexts(): Promise<EvaluationContextsFetchResult> {
+  try {
+    const response = await fetch(`${evalApiBaseUrl()}/api/evaluation-contexts`, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return { ok: false };
+    const values = array(await response.json(), "evaluation contexts");
+    return {
+      ok: true,
+      data: values.map((value) => {
+        const context = record(value, "evaluation context");
+        return {
+          id: text(context.id, "evaluation context id"),
+          title: text(context.title, "evaluation context title"),
+          description: text(context.description, "evaluation context description"),
+        };
+      }),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function evaluateVapiCall(
+  callId: string,
+  evaluationContextId: string,
+): Promise<EvaluateVapiCallResult> {
   const normalizedCallId = callId.trim();
-  if (!normalizedCallId) {
+  const normalizedContextId = evaluationContextId.trim();
+  if (!normalizedCallId || !normalizedContextId) {
     return { ok: false, error: "invalid_call" };
   }
 
+  const search = new URLSearchParams({
+    evaluation_context_id: normalizedContextId,
+  });
+
   try {
     const response = await fetch(
-      `${evalApiBaseUrl()}/api/runs/vapi/${encodeURIComponent(normalizedCallId)}/demo`,
+      `${evalApiBaseUrl()}/api/runs/vapi/${encodeURIComponent(normalizedCallId)}/demo?${search.toString()}`,
       {
         method: "POST",
         cache: "no-store",

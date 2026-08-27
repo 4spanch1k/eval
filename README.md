@@ -41,18 +41,21 @@ The first development endpoints are:
 ```text
 GET http://localhost:8000/health
 GET http://localhost:8000/api/runs/demo
-POST http://localhost:8000/api/runs/vapi/demo
-POST http://localhost:8000/api/runs/vapi/{call_id}/demo
-POST http://localhost:8000/api/runs/callo/demo
+GET http://localhost:8000/api/evaluation-contexts
+POST http://localhost:8000/api/runs/vapi/demo?evaluation_context_id={context_id}
+POST http://localhost:8000/api/runs/vapi/{call_id}/demo?evaluation_context_id={context_id}
+POST http://localhost:8000/api/runs/callo/demo?evaluation_context_id={context_id}
 ```
 
 `/api/runs/demo` evaluates one frozen public transcript through `eval_core`. Set `DEEPSEEK_API_KEY` before calling it; automated tests replace the provider and never access the network.
 
-The Vapi route is a development completed-call ingestion endpoint, not a webhook or production Vapi integration. It accepts an already-obtained completed-call JSON payload and evaluates the normalized public transcript using application-owned demo context:
+External Callo and Vapi evaluations require an explicit evaluation context. The context determines which agent contract and scenario rules apply to the imported call; Eval does not infer it from the transcript or provider. `GET /api/evaluation-contexts` exposes the available IDs and their public descriptions without returning specification or scenario internals.
+
+The Vapi route is a development completed-call ingestion endpoint, not a webhook or production Vapi integration. It accepts an already-obtained completed-call JSON payload and evaluates the normalized public transcript using the selected application-owned context:
 
 ```bash
 curl -X POST \
-  http://127.0.0.1:8000/api/runs/vapi/demo \
+  'http://127.0.0.1:8000/api/runs/vapi/demo?evaluation_context_id=demo-canonical-only' \
   -H 'Content-Type: application/json' \
   --data @tests/ingestion/fixtures/vapi_completed_call.json
 ```
@@ -64,21 +67,28 @@ To fetch and evaluate one already existing Vapi call by ID, configure the privat
 ```bash
 export VAPI_API_KEY=...
 curl -X POST \
-  http://127.0.0.1:8000/api/runs/vapi/<CALL_ID>/demo
+  'http://127.0.0.1:8000/api/runs/vapi/<CALL_ID>/demo?evaluation_context_id=demo-canonical-only'
 ```
 
-This endpoint fetches an existing call; it does not create calls, poll Vapi, or select production evaluation context. Evaluation still uses the predefined demo scenario and agent specification.
+This endpoint fetches an existing call; it does not create calls, poll Vapi, or select an evaluation context automatically.
 
 The Callo endpoint accepts an already completed successful-call postback using
 the verified `application/x-www-form-urlencoded` fields and evaluates it with
-the predefined development scenario and agent specification:
+the explicitly selected development context:
 
 ```bash
 curl -X POST \
-  http://127.0.0.1:8000/api/runs/callo/demo \
+  'http://127.0.0.1:8000/api/runs/callo/demo?evaluation_context_id=demo-canonical-only' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   --data-urlencode 'ct_call_id=260825000000001' \
   --data-urlencode 'ct_transcribing=[{"channel":0,"start_time":0,"end_time":1.5,"normal_text":"Здравствуйте"},{"channel":1,"start_time":1.7,"end_time":3.2,"normal_text":"Где мой заказ?"}]'
+```
+
+For a configured Callo postback, keep the context ID as a static campaign-level
+query parameter alongside Callo's provider variables:
+
+```text
+/api/runs/callo/demo?evaluation_context_id=demo-canonical-only&ct_call_id={ct_call_id}&ct_transcribing={ct_transcribing}
 ```
 
 This is a development-only endpoint. Webhook authentication/signature

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from eval_api.clients import (
@@ -18,9 +18,20 @@ from eval_api.clients import (
     VapiResponseError,
     VapiUpstreamError,
 )
-from eval_api.models import HealthResponse, RunDetailResponse
+from eval_api.models import (
+    EvaluationContextSummaryResponse,
+    HealthResponse,
+    RunDetailResponse,
+)
 from eval_api.services import CalloRunService, RunService, VapiRunService
 from eval_api.services.callo_run_service import CalloRunEvaluationError
+from eval_api.services.external_evaluation_context import (
+    ExternalEvaluationContext,
+    MissingExternalEvaluationContextError,
+    UnknownExternalEvaluationContextError,
+    external_evaluation_contexts,
+    resolve_external_evaluation_context,
+)
 from eval_core.providers import DeepSeekProvider
 from eval_ingestion.errors import IngestionError
 
@@ -32,6 +43,17 @@ LOCAL_WEB_ORIGINS = (
 CALLO_FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 CALLO_POSTBACK_MAX_BYTES = 1024 * 1024
 CALLO_REQUIRED_FIELDS = ("ct_call_id", "ct_transcribing")
+
+
+def _resolve_external_context_or_400(
+    context_id: str | None,
+) -> ExternalEvaluationContext:
+    try:
+        return resolve_external_evaluation_context(context_id)
+    except MissingExternalEvaluationContextError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except UnknownExternalEvaluationContextError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 
 
 def _request_media_type(request: Request) -> str:
@@ -166,6 +188,20 @@ def create_app(
     def health() -> HealthResponse:
         return HealthResponse()
 
+    @application.get(
+        "/api/evaluation-contexts",
+        response_model=tuple[EvaluationContextSummaryResponse, ...],
+    )
+    def evaluation_context_catalog() -> tuple[EvaluationContextSummaryResponse, ...]:
+        return tuple(
+            EvaluationContextSummaryResponse(
+                id=context.id,
+                title=context.title,
+                description=context.description,
+            )
+            for context in external_evaluation_contexts()
+        )
+
     @application.get("/api/runs/demo", response_model=RunDetailResponse)
     def demo_run() -> RunDetailResponse:
         try:
@@ -180,12 +216,21 @@ def create_app(
             ) from None
 
     @application.post("/api/runs/vapi/demo", response_model=RunDetailResponse)
-    def vapi_demo_run(payload: object = Body(...)) -> RunDetailResponse:
+    def vapi_demo_run(
+        payload: object = Body(...),
+        evaluation_context_id: str | None = Query(default=None),
+    ) -> RunDetailResponse:
+        evaluation_context = _resolve_external_context_or_400(
+            evaluation_context_id
+        )
         try:
             service = vapi_run_service or VapiRunService(
                 provider_factory=DeepSeekProvider.from_environment
             )
-            return service.evaluate_completed_call(payload)
+            return service.evaluate_completed_call(
+                payload,
+                evaluation_context=evaluation_context,
+            )
         except IngestionError:
             raise HTTPException(
                 status_code=400,
@@ -201,13 +246,22 @@ def create_app(
         "/api/runs/vapi/{call_id}/demo",
         response_model=RunDetailResponse,
     )
-    def fetched_vapi_demo_run(call_id: str) -> RunDetailResponse:
+    def fetched_vapi_demo_run(
+        call_id: str,
+        evaluation_context_id: str | None = Query(default=None),
+    ) -> RunDetailResponse:
+        evaluation_context = _resolve_external_context_or_400(
+            evaluation_context_id
+        )
         try:
             service = vapi_run_service or VapiRunService(
                 provider_factory=DeepSeekProvider.from_environment,
                 call_client=VapiHttpCallClient.from_environment(),
             )
-            return service.evaluate_call_id(call_id)
+            return service.evaluate_call_id(
+                call_id,
+                evaluation_context=evaluation_context,
+            )
         except VapiInvalidCallIdError:
             raise HTTPException(
                 status_code=400,
@@ -256,6 +310,9 @@ def create_app(
     async def callo_demo_postback(request: Request) -> RunDetailResponse:
         """Development-only Callo postback; authentication is not implemented."""
 
+        evaluation_context = _resolve_external_context_or_400(
+            request.query_params.get("evaluation_context_id")
+        )
         query_payload = _decode_callo_query(request)
         body = await _read_bounded_callo_body(request)
         if body and _request_media_type(request) != CALLO_FORM_CONTENT_TYPE:
@@ -274,7 +331,10 @@ def create_app(
             service = callo_run_service or CalloRunService(
                 provider_factory=DeepSeekProvider.from_environment
             )
-            return service.evaluate_postback(payload)
+            return service.evaluate_postback(
+                payload,
+                evaluation_context=evaluation_context,
+            )
         except IngestionError:
             raise HTTPException(
                 status_code=400,
