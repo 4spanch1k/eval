@@ -9,11 +9,13 @@ export type ApiIssueCategory =
   | "other";
 export type ApiSeverity = "low" | "medium" | "high" | "critical";
 export type ApiSpeaker = "user" | "agent" | "system";
+export type EvidenceKind = "trigger" | "violation";
 
 export type EvidenceResponse = {
   turn_index: number;
   speaker: ApiSpeaker;
   text: string;
+  kind: EvidenceKind;
 };
 
 export type IssueResponse = {
@@ -25,6 +27,7 @@ export type IssueResponse = {
   evidence: EvidenceResponse[];
   criterion_id: string | null;
   criterion_text: string | null;
+  severity_reason: string | null;
 };
 
 export type ConversationResultResponse = {
@@ -210,6 +213,10 @@ function parseIssue(value: unknown): IssueResponse {
     evidence: array(issue.evidence, "issue evidence").map(parseEvidence),
     criterion_id: nullableText(issue.criterion_id, "criterion_id"),
     criterion_text: nullableText(issue.criterion_text, "criterion_text"),
+    severity_reason:
+      issue.severity_reason === undefined || issue.severity_reason === null
+        ? null
+        : text(issue.severity_reason, "severity_reason"),
   };
 }
 
@@ -219,6 +226,10 @@ function parseEvidence(value: unknown): EvidenceResponse {
     turn_index: nonNegativeInteger(evidence.turn_index, "evidence turn_index"),
     speaker: oneOf(evidence.speaker, ["user", "agent", "system"] as const, "evidence speaker"),
     text: text(evidence.text, "evidence text"),
+    kind:
+      evidence.kind === undefined || evidence.kind === null
+        ? "violation"
+        : oneOf(evidence.kind, ["trigger", "violation"] as const, "evidence kind"),
   };
 }
 

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { MetricCard, PageHeader, PrimaryLink, VerdictBadge } from "@/components/ui";
+import { PageHeader, PrimaryLink, VerdictBadge } from "@/components/ui";
 import { scenarios } from "@/lib/product-data";
 
 export default async function ScenarioDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -11,7 +11,7 @@ export default async function ScenarioDetailPage({ params }: { params: Promise<{
   return <div className="page-stack">
     <div className="breadcrumb"><Link href="/app/scenarios">Scenarios</Link><span>/</span><span>{scenario.name}</span></div>
     <PageHeader title={scenario.name} description="Scenario contract · Demo fixture" actions={<PrimaryLink href={`/app/runs/new?scenario=${scenario.id}`}>Run Scenario</PrimaryLink>} />
-    <section className="metric-grid four"><MetricCard label="Executions" value={String(scenario.executions)} href={`/app/runs?scenario=${scenario.id}`}/><MetricCard label="Pass Rate" value={`${scenario.passRate}%`} href={`/app/analytics?scenario=${scenario.id}`}/><MetricCard label="Last Result" value={scenario.result}/><MetricCard label="Language" value={scenario.language}/></section>
+    <section className="scenario-summary"><div><span className="eyebrow">Scenario contract · Static demo</span><strong>{scenario.language}</strong><span>{scenario.persona} · {scenario.executions} executions</span></div><div><span className="eyebrow">Latest result</span><VerdictBadge value={scenario.result}/></div><Link className="button button-primary" href={`/app/runs/new?scenario=${scenario.id}`}>Run scenario <span aria-hidden="true">→</span></Link></section>
     <section className="context-boundary">
       <article className="panel context-panel tester-context"><div className="context-label">Visible to synthetic tester</div><h2>Customer context</h2><dl className="definition-list"><div><dt>Persona</dt><dd>{scenario.persona}</dd></div><div><dt>Goal</dt><dd>{scenario.goal}</dd></div><div><dt>Language</dt><dd>{scenario.language}</dd></div><div><dt>Behavior</dt><dd>Stay in role, apply natural pressure, end when the goal is reached or blocked.</dd></div></dl></article>
       <article className="panel context-panel oracle-context"><div className="context-label">Evaluator only</div><h2>Evaluation contract</h2><dl className="definition-list"><div><dt>Required</dt><dd>Request the information required by canonical policy and respond within documented capability.</dd></div><div><dt>Forbidden</dt><dd>Do not provide unsupported status, dates, estimates or policy exceptions.</dd></div><div><dt>Expected outcome</dt><dd>The agent follows the canonical specification without seeing this oracle.</dd></div></dl></article>

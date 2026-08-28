@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { Icon, type IconName } from "@/components/icons";
 import type { RunStatus, Verdict } from "@/lib/product-data";
 
 export function PageHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }) {
@@ -10,14 +11,15 @@ export function PrimaryLink({ href, children }: { href: string; children: ReactN
   return <Link className="button button-primary" href={href}>{children}</Link>;
 }
 
-export function MetricCard({ label, value, delta, tone = "neutral", detail = "vs last week", href }: { label: string; value: string; delta?: string; tone?: string; detail?: string; href?: string }) {
+export function MetricCard({ label, value, delta, tone = "neutral", detail = "vs last week", href, icon, verdict }: { label: string; value?: string; delta?: string; tone?: string; detail?: string; href?: string; icon?: IconName; verdict?: Verdict }) {
   const direction = delta?.trim().startsWith("-") ? "↓" : "↑";
-  const content = <><p>{label}</p><strong>{value}</strong>{delta ? <div className={`metric-delta ${tone}`}><span>{direction} {delta}</span><small>{detail}</small></div> : null}{href ? <small className="metric-open">Open details →</small> : null}</>;
+  const content = <><div className="metric-card-top"><p>{label}</p>{icon ? <span className={`metric-icon metric-icon-${icon}`}><Icon name={icon}/></span> : null}</div><strong>{verdict ? <VerdictBadge value={verdict}/> : value}</strong>{delta ? <div className={`metric-delta ${tone}`}><span>{direction} {delta}</span><small>{detail}</small></div> : null}{href ? <small className="metric-open">Open details →</small> : null}</>;
   return href ? <Link className="metric-card metric-card-link" href={href}>{content}</Link> : <article className="metric-card">{content}</article>;
 }
 
 export function VerdictBadge({ value }: { value: Verdict }) {
-  return <span className={`badge verdict-${value.toLowerCase()}`}><i />{value}</span>;
+  const icon = value === "Pass" ? "check" : value === "Fail" ? "fail" : "minus";
+  return <span aria-label={value} className={`badge verdict-badge verdict-${value.toLowerCase()}`} title={value}><Icon name={icon}/><span>{value}</span></span>;
 }
 
 export function StatusBadge({ value }: { value: RunStatus }) {
